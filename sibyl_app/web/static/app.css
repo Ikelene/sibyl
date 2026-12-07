@@ -215,14 +215,27 @@ legend { padding: 4px 10px; font: 700 13px/1 var(--sans); color: var(--amber-2);
 
 /* sign in */
 .gate { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
-.gate .box { width: 100%; max-width: 400px; background: rgba(255, 255, 255, .6); backdrop-filter: var(--glass); -webkit-backdrop-filter: var(--glass);
-  border: 1px solid rgba(255, 255, 255, .85); box-shadow: 0 30px 80px rgba(14, 42, 26, .2); }
-.gate .box .rule { margin: 0; height: 3px; }
-.gate .box .in { padding: 32px; display: flex; flex-direction: column; gap: 16px; }
-.gate img { width: 110px; height: 110px; display: block; margin: 0 auto -6px; }
-.gate h1 { margin: 0; text-align: center; font: 750 34px/1 var(--sans); letter-spacing: -.035em; text-transform: lowercase; }
-.gate p { margin: 0; text-align: center; color: var(--bone-2); }
-.err { color: var(--bad); font-size: 13px; min-height: 1em; }
+.gate .box { width: 100%; max-width: 420px; background: rgba(255, 255, 255, .58); backdrop-filter: var(--glass); -webkit-backdrop-filter: var(--glass);
+  border: 1px solid rgba(255, 255, 255, .85); box-shadow: 0 1px 0 rgba(255, 255, 255, .8) inset, 0 30px 80px rgba(14, 42, 26, .22);
+  animation: gate-in .5s cubic-bezier(.2, .9, .3, 1) both; }
+@keyframes gate-in { from { opacity: 0; transform: translateY(14px) scale(.985); } }
+.gate .box .rule { margin: 0; height: 3px; background: linear-gradient(90deg, var(--amber), var(--ember), var(--violet)); }
+.gate .box .in { padding: 34px 36px 26px; display: flex; flex-direction: column; gap: 16px; }
+.gate .mark { width: 128px; height: 96px; margin: 0 auto -4px; display: grid; place-items: center;
+  background: radial-gradient(closest-side, rgba(47, 166, 90, .28), rgba(47, 166, 90, 0)); }
+.gate .mark img { width: 104px; height: 104px; display: block; filter: drop-shadow(0 6px 14px rgba(20, 92, 52, .25)); }
+.gate h1 { margin: 0; text-align: center; font: 750 38px/1 var(--sans); letter-spacing: -.04em; }
+.gate p { margin: -4px 0 0; text-align: center; color: var(--bone-2); }
+.gate .where { align-self: center; display: inline-flex; align-items: center; gap: 7px; padding: 4px 11px; font: 600 12px/1.5 var(--sans);
+  color: var(--amber-2); background: var(--amber-soft); border: 1px solid rgba(47, 166, 90, .35); }
+.gate .where.remote { color: #3F6A8A; background: rgba(94, 134, 166, .12); border-color: rgba(94, 134, 166, .4); }
+.gate .where svg { width: 14px; height: 14px; }
+.gate input { padding: 11px 12px; font-size: 15px; }
+.gate button.primary { padding: 13px 18px; font-size: 14px; margin-top: 2px; }
+.gate .foot { padding: 14px 36px 18px; border-top: 1px solid var(--line); background: rgba(255, 255, 255, .35); display: flex; flex-direction: column;
+  align-items: center; gap: 8px; color: var(--bone-3); font-size: 12px; }
+.err { color: var(--bad); font-size: 13px; }
+.err:empty { display: none; }
 
 /* toasts */
 #toasts { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 50; transition: bottom .2s; }

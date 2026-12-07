@@ -87,16 +87,20 @@ async function boot() {
 
 function gate(setup, local) {
   $("#app").innerHTML = `
-    <div class="gate"><div class="box"><div class="rule"><i></i><i></i><i></i></div><form class="in" id="gate">
-      <img src="/static/sibyl-mark.svg" alt="">
+    <div class="gate"><div class="box"><div class="rule"></div><form class="in" id="gate">
+      <div class="mark"><img src="/static/sibyl-mark.svg" alt=""></div>
       <h1>sibyl</h1>
-      <p>${setup ? "First run. Pick the admin password for this web UI." : local ? "Sign in to manage your bots." : "Remote access. Sign in with the remote username and password."}</p>
+      <p>${setup ? "First run. Pick the admin password for this web UI." : local ? "Sign in to manage your AI and its bots." : "Sign in with the remote username and password."}</p>
+      <div class="where ${local ? "" : "remote"}">${icon(local ? "home" : "globe")}${local ? "Local network" : "Remote access"}</div>
       ${local ? "" : field("Username", "username", "", { required: true })}
       ${field("Password", "password", "", { type: "password", required: true })}
-      ${setup ? field("Password again", "again", "", { type: "password", required: true }) : ""}
+      ${setup ? field("Password again", "again", "", { type: "password", required: true, hint: "It only works from your local network. Remote access gets its own username and password, set later in Settings." }) : ""}
       <div class="err" id="gerr"></div>
       <button class="primary" type="submit">${icon(setup ? "shield" : "key")} ${setup ? "Set password" : "Sign in"}</button>
-    </form></div></div>`;
+    </form>
+    <div class="foot"><div class="row" style="justify-content:center;gap:6px">${platformTag("discord")}${platformTag("ember")}${platformTag("fluxer")}</div>
+      <div>made by <a href="https://github.com/Ikelene/sibyl" target="_blank" rel="noopener">Ikelene</a></div></div>
+    </div></div>`;
   $("#gate").onsubmit = async (ev) => {
     ev.preventDefault();
     const f = collect(ev.target);
