@@ -6,7 +6,7 @@ import discord
 from discord import app_commands
 
 from ..brain import strip_mention
-from .base import COMMANDS, BotBase, Ctx, turn_for
+from .base import COMMANDS, BotBase, Ctx, slash_arg, turn_for
 
 MAX_IMAGE = 8_000_000
 
@@ -87,12 +87,14 @@ class DiscordBot(BotBase):
                         self.log.warning("couldn't read a picture: %s", e)
         await self.answer_turn(turn)
 
-    # ---- slash commands: the same commands, with one optional text field ----
+    # ---- slash commands: the same commands; only the ones that read something get a text field ----
     def _setup_slash(self):
         for name, desc in list(COMMANDS.items()) + [(n, f"{n} ({self.row['name']})") for n in self.command_names() if n not in COMMANDS]:
             self.tree.add_command(self._slash(name, desc[:100]))
 
     def _slash(self, name, desc):
+        arg = slash_arg(name)
+
         async def run(interaction: discord.Interaction, text: str = ""):
             guild = interaction.guild
             scope = f"discord:{guild.id if guild else 'dm'}:{interaction.channel_id}"
@@ -112,7 +114,17 @@ class DiscordBot(BotBase):
                 else:
                     await interaction.followup.send(out[:2000], ephemeral=ephemeral)
             await self.command(Ctx(turn, self._can_manage(interaction.user, guild), answer), name, text)
-        return app_commands.Command(name=name, description=desc, callback=run)
+        if not arg:
+            async def bare(interaction: discord.Interaction):
+                await run(interaction)
+            return app_commands.Command(name=name, description=desc, callback=bare)
+        if arg[1]:
+            async def needs(interaction: discord.Interaction, text: str):
+                await run(interaction, text)
+            cb = needs
+        else:
+            cb = run
+        return app_commands.Command(name=name, description=desc, callback=app_commands.describe(text=arg[0][:100])(cb))
 
     # ---- I/O ----
     def typing(self, turn):

@@ -7,7 +7,7 @@ import json
 
 import aiohttp
 
-from .base import COMMANDS, Ctx
+from .base import COMMANDS, Ctx, slash_arg
 from .gateway import Connection, GatewayBot, origin_of
 
 INSTALLS_URL = "https://nookara.cc/bonfire/bots/self/installs"
@@ -18,7 +18,8 @@ STRING = 3
 def slash_spec(names):
     out = []
     for name, desc in names:
-        opts = [{"type": STRING, "name": "text", "description": "what to say" if name == "ask" else "optional", "required": False}]
+        arg = slash_arg(name)
+        opts = [{"type": STRING, "name": "text", "description": arg[0], "required": arg[1]}] if arg else []
         out.append({"name": name, "type": 1, "description": desc[:100], "options": opts})
     return out
 
@@ -90,7 +91,7 @@ class EmberBot(GatewayBot):
         want = slash_spec(names)
         try:
             have = await conn.req("GET", "/applications/@me/commands")
-            norm = lambda cs: sorted((c.get("name"), c.get("description"), json.dumps([o.get("name") for o in c.get("options") or []])) for c in cs or [])  # noqa: E731
+            norm = lambda cs: sorted((c.get("name"), c.get("description"), json.dumps([(o.get("name"), o.get("description"), bool(o.get("required"))) for o in c.get("options") or []])) for c in cs or [])  # noqa: E731
             if norm(have) != norm(want):
                 await conn.req("PUT", "/applications/@me/commands", json=want)
                 self.log.info("[%s] registered %d slash commands", conn.label, len(want))

@@ -22,6 +22,21 @@ COMMANDS = {
     "ping": "is the bot alive",
 }
 
+# What each command's slash option is: (description, required). Not listed = the command takes nothing.
+# Plugin commands get an optional one, since Sibyl can't know what they read.
+ARGS = {
+    "ask": ("what to ask", True),
+    "model": ("chain to switch to (empty: show them)", False),
+    "remember": ("what to remember", True),
+    "forget": ("what to forget", True),
+}
+
+
+def slash_arg(name):
+    if name in ARGS:
+        return ARGS[name]
+    return None if name in COMMANDS else ("optional", False)
+
 
 class Ctx:
     """one command call, from a prefix message or a slash command"""
