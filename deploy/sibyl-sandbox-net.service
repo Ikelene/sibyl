@@ -1,0 +1,13 @@
+# keeps the sandbox firewall rules after a reboot: copy to /etc/systemd/system/, systemctl enable --now sibyl-sandbox-net
+[Unit]
+Description=Sibyl sandbox network rules
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh /opt/sibyl/deploy/sandbox-net.sh up
+
+[Install]
+WantedBy=multi-user.target

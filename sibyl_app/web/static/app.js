@@ -400,6 +400,9 @@ async function pageFeatures() {
     ${card("mail", "Email", `
       ${toggle("On", "features.email", f.email, "Sends email through the SMTP server in Settings. Owner only, unless you change that there.")}
       ${model("email", "Writes the email properly from the chat model's draft. Same as chat: the draft goes out as it is.")}`)}
+    ${card("server", "Computer", `
+      ${toggle("On", "features.computer", f.computer, "Gives it a sandboxed computer, for everyone who talks to it: it writes and runs code, clones repos, hosts what it makes and opens pull requests. Each conversation gets a throwaway container with no way onto your network. Set up Docker, hosting and GitHub under Settings, Computer.")}
+      ${model("computer", "Drives the computer once it starts using it. A strong model works best here, like a Claude subscription provider. Same as chat: the chat model does it all.")}`)}
     ${card("eye", "Pictures", `
       ${toggle("On", "features.images", f.images, "Looks at pictures people send.")}
       ${model("images", "Answers messages with pictures in them. Pick a model that can see, like qwen3-vl.")}`)}
@@ -700,6 +703,21 @@ async function pageSettings() {
       ${field("Allowed recipients", "email.allowed", s["email.allowed"], { placeholder: "anyone", hint: "Addresses or @domains, comma separated. Empty: anyone." })}
       <div>${toggle("Owner only", "email.owner_only", s["email.owner_only"], "Only a bot's owner can make it send email.")}</div>
       <div class="row" style="align-items:end"><input id="tto" data-nodirty placeholder="test@example.com" style="flex:1"><button type="button" id="tmail">${icon("send")}Send test</button></div>
+    </div></fieldset>
+    <fieldset><legend>${icon("server")}Computer: sandbox and hosting</legend><div class="grid g3">
+      ${field("Sandbox image", "computer.image", s["computer.image"], { hint: "Built from computer/Dockerfile. Containers run on the sibyl-sandbox network (deploy/sandbox-net.sh)." })}
+      ${field("Hosting domain", "computer.host_domain", s["computer.host_domain"], { placeholder: "sites.example.com", hint: "Hosted things get name-abc123.<this domain>, needing a wildcard DNS record to the static host port. Empty: hosting is off." })}
+      ${field("Hosting scheme", "computer.host_scheme", s["computer.host_scheme"], { type: "select", options: [["https", "https"], ["http", "http"]] })}
+      ${field("Command time limit (s)", "computer.command_seconds", s["computer.command_seconds"], { type: "number", min: 5, max: 600 })}
+      ${field("Idle until removed (min)", "computer.idle_minutes", s["computer.idle_minutes"], { type: "number", min: 1 })}
+      ${field("Hosted sites kept (days)", "computer.site_days", s["computer.site_days"], { type: "number", min: 1 })}
+      ${field("Memory per sandbox", "computer.memory", s["computer.memory"], { placeholder: "1g" })}
+      ${field("CPUs per sandbox", "computer.cpus", s["computer.cpus"], { placeholder: "1.0" })}
+      ${field("Disk per sandbox (MB)", "computer.disk_mb", s["computer.disk_mb"], { type: "number", min: 64 })}
+    </div></fieldset>
+    <fieldset><legend>${icon("git")}Computer: GitHub</legend><div class="grid g2">
+      ${secret("GitHub token", "computer.github_token", "A fine-grained token for the account it opens pull requests with (contents and pull requests write). It stays in Sibyl: it is never put into a sandbox.")}
+      ${field("Repos it may open PRs on", "computer.github_allowed", s["computer.github_allowed"], { placeholder: "owner, owner/*, owner/repo", hint: "Comma separated. Empty: any repo the token can reach." })}
     </div></fieldset>
     <fieldset><legend>${icon("download")}Updates</legend><div class="grid g3">
       <div>${toggle("Check for updates", "updates.check", s["updates.check"], "Asks GitHub for the newest commit. Each bot DMs its owner once per new version.")}</div>

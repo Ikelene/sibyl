@@ -57,6 +57,17 @@ DEFAULT_SETTINGS = {
     "email.from": "",
     "email.allowed": "",
     "email.owner_only": True,
+    "computer.github_token": "",    # opens the pull requests; only ever used inside Sibyl's own process, never in a container
+    "computer.github_allowed": "",  # owner, owner/*, or owner/repo, comma separated ('' = any repo the token can reach)
+    "computer.host_domain": "",     # hosted sites live at <name>.<this domain>
+    "computer.host_scheme": "https",
+    "computer.image": "sibyl-sandbox",
+    "computer.command_seconds": 60,
+    "computer.idle_minutes": 30,
+    "computer.memory": "1g",
+    "computer.cpus": "1.0",
+    "computer.disk_mb": 512,
+    "computer.site_days": 14,
     "logs.keep_days": 14,
     "history.keep_days": 30,
 }
@@ -69,6 +80,7 @@ AI_DEFAULTS = {
     "ui_chain": "",           # the chain that writes Ember dynamic UI ('' = the main one)
     "web_chain": "",          # answers once search / browse results are in ('' = the main one)
     "email_chain": "",        # writes the emails it sends ('' = the chat model's own draft goes out)
+    "computer_chain": "",     # the model that drives the computer, once it starts using it ('' = the main one)
     "images_chain": "",       # answers messages with pictures in them, a model that can see ('' = the main one)
     "history": 24,
     "style": {
@@ -87,6 +99,7 @@ AI_DEFAULTS = {
         "ui": False,
         "web": False,
         "email": False,
+        "computer": False,    # a sandboxed computer: runs code, clones repos, hosts sites, opens pull requests
         "images": True,
         "verbose": False,      # show its work: each tool it runs gets a line in chat, edited when it finishes
     },
