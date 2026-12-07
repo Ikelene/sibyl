@@ -75,9 +75,10 @@ class DiscordBot(BotBase):
         mentioned = me in message.mentions
         replied = bool(message.reference and isinstance(message.reference.resolved, discord.Message)
                        and message.reference.resolved.author.id == me.id)
-        if not self.should_answer(message.guild is None, mentioned, replied, self.named(text)):
-            return
         turn = self._turn(message, strip_mention(text, me.id) or "(no words)")
+        decision = await self.gate(turn, mentioned, replied, self.named(text))
+        if not decision:
+            return
         if self.ai["features"].get("images"):
             for a in message.attachments[:3]:
                 if (a.content_type or "").startswith("image/") and a.size <= MAX_IMAGE:
@@ -85,7 +86,7 @@ class DiscordBot(BotBase):
                         turn.images.append((a.content_type.split(";")[0], base64.b64encode(await a.read()).decode()))
                     except Exception as e:  # noqa: BLE001
                         self.log.warning("couldn't read a picture: %s", e)
-        await self.answer_turn(turn)
+        await self.answer_turn(turn, decision=decision)
 
     # ---- slash commands: the same commands; only the ones that read something get a text field ----
     def _setup_slash(self):
@@ -137,6 +138,26 @@ class DiscordBot(BotBase):
         channel = message.channel if message else self.client.get_channel(int(turn.channel_id))
         return await channel.send(text[:2000])
 
+    @staticmethod
+    def _emoji(message, emoji):
+        """':name:' -> the server's emoji of that name; anything else goes through as it is"""
+        if emoji.startswith(":") and message.guild:
+            found = discord.utils.get(message.guild.emojis, name=emoji.strip(":"))
+            return found or None
+        return emoji
+
+    async def add_reaction(self, turn, emoji):
+        message = turn.extra.get("message")
+        target = DiscordBot._emoji(message, emoji) if message else None
+        if not target:
+            return False
+        await message.add_reaction(target)
+        return True
+
+    def custom_emojis(self, turn):
+        message = turn.extra.get("message")
+        return [f":{e.name}:" for e in (message.guild.emojis if message and message.guild else [])][:30]
+
     async def edit_text(self, turn, handle, text):
         if handle is None:
             return await self.send_text(turn, text)
@@ -157,5 +178,6 @@ class DiscordBot(BotBase):
             raise
 
     async def stop(self):
+        await super().stop()
         await self.client.close()
         await asyncio.sleep(0)

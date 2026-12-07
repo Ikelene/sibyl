@@ -57,6 +57,17 @@ DEFAULT_SETTINGS = {
     "email.from": "",
     "email.allowed": "",
     "email.owner_only": True,
+    "computer.github_token": "",    # opens the pull requests; only ever used inside Sibyl's own process, never in a container
+    "computer.github_allowed": "",  # owner, owner/*, or owner/repo, comma separated ('' = any repo the token can reach)
+    "computer.host_domain": "",     # hosted sites live at <name>.<this domain>
+    "computer.host_scheme": "https",
+    "computer.image": "sibyl-sandbox",
+    "computer.command_seconds": 60,
+    "computer.idle_minutes": 30,
+    "computer.memory": "1g",
+    "computer.cpus": "1.0",
+    "computer.disk_mb": 512,
+    "computer.site_days": 14,
     "logs.keep_days": 14,
     "history.keep_days": 30,
 }
@@ -69,6 +80,22 @@ AI_DEFAULTS = {
     "ui_chain": "",           # the chain that writes Ember dynamic UI ('' = the main one)
     "web_chain": "",          # answers once search / browse results are in ('' = the main one)
     "email_chain": "",        # writes the emails it sends ('' = the chat model's own draft goes out)
+    "computer_chain": "",     # the model that drives the computer, once it starts using it ('' = the main one)
+    "autonomy_chain": "",     # decides whether to answer, react or stay quiet: a cheap, fast model ('' = the main one)
+    "autonomy": {
+        "chatty": 40,          # 0-100: scales how often it takes an interest in messages nobody addressed to it
+        "followup_minutes": 5,  # after it speaks, the next messages in that channel count as follow-ups for this long
+        "spont_min": 30,       # minutes of quiet before it may say something unprompted
+        "spont_max": 180,
+        "spont_per_day": 3,    # at most this many unprompted messages per channel per day
+        "cooldown": 45,        # seconds between its unprompted words in one channel
+        "quiet_start": "23:00",  # quiet hours: no unprompted words, only direct pings get answers
+        "quiet_end": "08:00",
+        "timezone": "America/Edmonton",
+        "owner_always": True,  # its owner's pings and name always get an answer
+        "allow": "",           # channel ids it may act on its own in ('' = all)
+        "deny": "",            # channel ids it never acts on its own in
+    },
     "images_chain": "",       # answers messages with pictures in them, a model that can see ('' = the main one)
     "history": 24,
     "style": {
@@ -87,7 +114,10 @@ AI_DEFAULTS = {
         "ui": False,
         "web": False,
         "email": False,
+        "computer": False,    # a sandboxed computer: runs code, clones repos, hosts sites, opens pull requests
         "images": True,
+        "autonomy": False,    # chooses for itself whether to answer, react, or speak up
+        "reactions": True,    # may react to messages with an emoji ([react: x])
         "verbose": False,      # show its work: each tool it runs gets a line in chat, edited when it finishes
     },
     "plugins": "",            # comma-separated plugin names from plugins/

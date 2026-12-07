@@ -1,0 +1,339 @@
+"""Autonomy: the AI chooses for itself when to talk. With "Act on his own" on, a ping is no longer forced: it can answer a ping,
+his name, a follow-up, or anything it finds worth a word, react with an emoji instead of (or on top of) a message, ignore a message,
+or start talking after a quiet while.
+
+The cheap part runs on every message with no model call (`prefilter`): it scores how directly the message is for the AI and rolls a
+chance. Only a candidate that passes goes to the decision model, which gets the recent channel and answers in strict JSON.
+Everything here is in memory (a short rolling window of each channel, never saved) and reads its settings fresh."""
+import asyncio
+import dataclasses
+import datetime
+import json
+import logging
+import random
+import re
+import time
+from collections import deque
+
+from . import style
+
+log = logging.getLogger("sibyl.autonomy")
+
+DIRECT, NAMED, FOLLOWUP, SAMPLE = "direct", "named", "followup", "sample"
+ACTIONS = ("reply", "react", "both", "ignore")
+WINDOW = 14           # messages of each channel kept for context
+DM_RECENT = 2 * 3600  # he only starts a DM chat if the person DMed him in this long
+ACTIVE_FOR = 6 * 3600  # a channel counts as alive this long after a person last spoke there
+
+
+@dataclasses.dataclass
+class Decision:
+    action: str = "ignore"
+    emoji: str = ""
+
+    @property
+    def replies(self):
+        return self.action in ("reply", "both")
+
+    @property
+    def reacts(self):
+        return self.action in ("react", "both") and bool(self.emoji)
+
+
+def settings(ai):
+    """the autonomy settings with sane limits"""
+    c = dict((ai or {}).get("autonomy") or {})
+
+    def num(key, default, lo, hi):
+        try:
+            return min(max(float(c.get(key, default)), lo), hi)
+        except (TypeError, ValueError):
+            return default
+    return {
+        "chatty": num("chatty", 40, 0, 100), "followup_minutes": num("followup_minutes", 5, 0, 120),
+        "spont_min": num("spont_min", 30, 1, 1440), "spont_max": num("spont_max", 180, 1, 2880),
+        "spont_per_day": int(num("spont_per_day", 3, 0, 50)), "cooldown": num("cooldown", 45, 0, 3600),
+        "quiet_start": str(c.get("quiet_start") or ""), "quiet_end": str(c.get("quiet_end") or ""),
+        "timezone": str(c.get("timezone") or "America/Edmonton"),
+        "owner_always": bool(c.get("owner_always", True)),
+        "allow": ids(c.get("allow")), "deny": ids(c.get("deny")),
+    }
+
+
+def ids(text):
+    return {x.strip() for x in str(text or "").replace("\n", ",").split(",") if x.strip()}
+
+
+def local_now(tz_name, now=None):
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+        return now.astimezone(ZoneInfo(tz_name))
+    except Exception:  # noqa: BLE001 - no tz database (a bare Windows install): Edmonton's winter offset, close enough for quiet hours
+        return now.astimezone(datetime.timezone(datetime.timedelta(hours=-7)))
+
+
+def _minutes(hhmm):
+    m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", str(hhmm or ""))
+    return int(m.group(1)) * 60 + int(m.group(2)) if m and int(m.group(1)) < 24 and int(m.group(2)) < 60 else None
+
+
+def in_quiet_hours(cfg, now=None):
+    """True during quiet hours (they may cross midnight, like 23:00 to 08:00), in the configured time zone"""
+    a, b = _minutes(cfg["quiet_start"]), _minutes(cfg["quiet_end"])
+    if a is None or b is None or a == b:
+        return False
+    t = local_now(cfg["timezone"], now)
+    cur = t.hour * 60 + t.minute
+    return a <= cur < b if a < b else (cur >= a or cur < b)
+
+
+def channel_ok(cfg, channel_id):
+    """the allow / deny lists ('' allow = every channel)"""
+    cid = str(channel_id)
+    return cid not in cfg["deny"] and (not cfg["allow"] or cid in cfg["allow"])
+
+
+def prefilter(cfg, direct, named, followup):
+    """no model call: how likely is it worth asking the decision model about this message? -> (tier, chance 0..1).
+    The chatty slider (0-100) scales every chance except a direct ping or reply, which always gets asked."""
+    scale = cfg["chatty"] / 50.0
+    if direct:
+        return DIRECT, 1.0
+    if named:
+        return NAMED, min(1.0, 0.6 + 0.4 * scale / 2) if cfg["chatty"] else 0.0
+    if followup:
+        return FOLLOWUP, min(1.0, 0.45 * scale)
+    return SAMPLE, min(1.0, 0.04 * scale)
+
+
+def parse_decision(text):
+    """the decision model's JSON -> Decision. Anything that isn't a clear answer means ignore."""
+    m = re.search(r"\{.*\}", str(text or ""), re.S)
+    if not m:
+        return Decision()
+    try:
+        d = json.loads(m.group(0))
+    except ValueError:
+        return Decision()
+    if not isinstance(d, dict):
+        return Decision()
+    action = str(d.get("action") or "").strip().lower()
+    emoji = clean_emoji(d.get("emoji"))
+    if action not in ACTIONS:
+        return Decision()
+    if action == "react" and not emoji:
+        return Decision()
+    if action == "both" and not emoji:
+        action = "reply"
+    return Decision(action, emoji if action in ("react", "both") else "")
+
+
+def clean_emoji(value):
+    """a unicode emoji, or a custom one as :name: / <:name:id> / name:id. Anything else -> ''"""
+    v = str(value or "").strip()
+    if not v or len(v) > 64 or any(c.isspace() for c in v):
+        return ""
+    if re.fullmatch(r":[A-Za-z0-9_]{2,32}:|<a?:[A-Za-z0-9_]{2,32}:\d{1,20}>|[A-Za-z0-9_]{2,32}:\d{1,20}", v):
+        return v
+    if len(v) <= 16 and not v.isascii():
+        return v
+    return ""
+
+
+class Autonomy:
+    """one per bot: remembers the recent channels and decides what to do with a message"""
+
+    def __init__(self, bot):
+        self.bot = bot
+        self.chats = {}       # scope -> {"msgs": deque, "turn": last person's Turn, "human": ts, "spoke": ts, "next": ts, "dm": bool}
+        self.daily = {}       # (scope, date) -> spontaneous messages today
+        self.cooled = {}      # scope -> ts of his last unprompted word or reaction
+        self.task = None
+
+    # -- state --
+    @property
+    def cfg(self):
+        return settings(self.bot.ai)
+
+    def enabled(self):
+        return bool(self.bot.ai["features"].get("autonomy"))
+
+    def chat(self, scope):
+        return self.chats.setdefault(scope, {"msgs": deque(maxlen=WINDOW), "turn": None, "human": 0.0, "spoke": 0.0, "next": 0.0, "dm": False})
+
+    def seen(self, turn, now=None):
+        """a person's message in a channel: remember it, and push the next spontaneous time away"""
+        now = now or time.time()
+        c = self.chat(turn.scope)
+        c["msgs"].append((turn.author_name, turn.text, now))
+        c["turn"], c["human"], c["dm"] = turn, now, turn.is_dm
+        c["next"] = now + random.uniform(self.cfg["spont_min"], max(self.cfg["spont_min"], self.cfg["spont_max"])) * 60
+        if len(self.chats) > 500:  # forget old quiet channels
+            for k in [k for k, v in self.chats.items() if now - v["human"] > ACTIVE_FOR]:
+                del self.chats[k]
+
+    def spoke(self, scope, text="", now=None):
+        """he said something (an answer, a reaction, anything): for follow-up windows and cooldowns"""
+        now = now or time.time()
+        c = self.chat(scope)
+        c["spoke"] = self.cooled[scope] = now
+        if text:
+            c["msgs"].append((self.bot.ai.get("name") or self.bot.row["name"], text, now))
+
+    # -- the decision for one message --
+    def followup(self, scope, now=None):
+        c = self.chats.get(scope)
+        window = self.cfg["followup_minutes"] * 60
+        return bool(c and window and c["spoke"] and (now or time.time()) - c["spoke"] <= window)
+
+    def cooled_down(self, scope, now=None):
+        return (now or time.time()) - self.cooled.get(scope, 0) >= self.cfg["cooldown"]
+
+    async def gate(self, turn, mentioned, replied, named, now=None, rng=random.random):
+        """-> a Decision to act on, or None to stay quiet. Autonomy off: exactly the old rules."""
+        bot = self.bot
+        if not self.enabled():
+            return Decision("reply") if bot.should_answer(turn.is_dm, mentioned, replied, named) else None
+        cfg = self.cfg
+        self.ensure_idle()
+        if (bot.config.get("reply_mode") or "mention") == "off":
+            return None
+        self.seen(turn, now)
+        direct = mentioned or replied
+        if turn.is_dm:
+            return Decision("reply")
+        if turn.is_owner and cfg["owner_always"] and (direct or named):
+            return Decision("reply")  # her owner is never left on read
+        if not direct:  # everything that isn't a direct ping also respects the channel lists, quiet hours and the cooldown
+            if not channel_ok(cfg, turn.channel_id) or in_quiet_hours(cfg, now) or not self.cooled_down(turn.scope, now):
+                return None
+        tier, chance = prefilter(cfg, direct, named, self.followup(turn.scope, now))
+        if rng() >= chance:
+            return None
+        dec = await self.decide(turn, tier)
+        if dec.action == "ignore" and turn.is_owner and cfg["owner_always"] and tier != SAMPLE:
+            return Decision("reply")
+        return dec if dec.action != "ignore" else None
+
+    def transcript(self, scope, limit=10):
+        return "\n".join(f"[{a}]: {t[:300]}" for a, t, _ in list(self.chat(scope)["msgs"])[-limit:])
+
+    async def decide(self, turn, tier):
+        bot = self.bot
+        name = bot.ai.get("name") or bot.row["name"]
+        persona = str(bot.ai.get("persona") or "")[:700]
+        why = {DIRECT: "someone pinged you or replied to you", NAMED: "someone used your name",
+               FOLLOWUP: "this came soon after you last spoke here, maybe a follow-up to you",
+               SAMPLE: "nobody addressed you: a message you happened to see"}[tier]
+        system = (f"You are {name}, deciding whether to join a chat conversation. Persona:\n{persona}\n\n"
+                  f"Why you're asked: {why}. Join in only when you'd really add something, like a person in a group chat: answer questions "
+                  "meant for you, react with an emoji to something funny or sweet, stay quiet when it's not your business or you'd interrupt. "
+                  'Answer with JSON only: {"action": "reply" | "react" | "both" | "ignore", "emoji": "one emoji, for react or both"}. '
+                  "react = just an emoji on the message, both = an emoji and a reply.")
+        user = f"Recent chat:\n{self.transcript(turn.scope)}\n\nThe newest message is from {turn.author_name}. Decide."
+        chain = bot.ai.get("autonomy_chain") or bot.brain.chain_for(turn.scope)
+        try:
+            text, _ = await bot.router.ask(chain, system, [{"role": "user", "content": user}], bot_id=bot.row["id"],
+                                           json=True, temperature=0.3, timeout=30)
+        except Exception as e:  # noqa: BLE001 - a failed decision is a quiet one, except when she was spoken to directly
+            log.warning("the decision model failed: %s", e)
+            return Decision("reply") if tier in (DIRECT, NAMED) else Decision()
+        return parse_decision(text)
+
+    # -- talking unprompted --
+    def can_speak_unprompted(self, scope, now=None):
+        """all the checks for a spontaneous message in this channel (not the dice)"""
+        cfg = self.cfg
+        c = self.chats.get(scope)
+        now = now or time.time()
+        if not c or not c["turn"] or not cfg["spont_per_day"]:
+            return False
+        if now - c["human"] > (DM_RECENT if c["dm"] else ACTIVE_FOR):
+            return False  # nobody's around (and in a DM, only soon after they wrote)
+        if c["spoke"] >= c["human"]:
+            return False  # he spoke last: no talking to himself
+        if not c["dm"] and (not channel_ok(cfg, c["turn"].channel_id) or not self.bot.allowed_channel(c["turn"].channel_id)):
+            return False
+        if in_quiet_hours(cfg, datetime.datetime.fromtimestamp(now, datetime.timezone.utc)):
+            return False
+        if self.daily.get((scope, local_now(cfg["timezone"], datetime.datetime.fromtimestamp(now, datetime.timezone.utc)).date()), 0) >= cfg["spont_per_day"]:
+            return False
+        return self.cooled_down(scope, now)
+
+    async def tick(self, now=None, rng=random.random):
+        """called every half minute: any channel whose quiet time is up may get a message"""
+        if not self.enabled() or (self.bot.config.get("reply_mode") or "mention") == "off":
+            return
+        now = now or time.time()
+        for scope, c in list(self.chats.items()):
+            if not c["turn"] or now < c["next"] or not c["human"]:
+                continue
+            cfg = self.cfg
+            c["next"] = now + random.uniform(cfg["spont_min"], max(cfg["spont_min"], cfg["spont_max"])) * 60  # one roll per quiet time
+            if not self.can_speak_unprompted(scope, now) or rng() >= min(1.0, 0.5 * cfg["chatty"] / 50.0):
+                continue
+            try:
+                await self.speak(scope, now)
+            except Exception:  # noqa: BLE001
+                log.exception("a spontaneous message failed")
+
+    async def speak(self, scope, now=None):
+        bot, c = self.bot, self.chats[scope]
+        name = bot.ai.get("name") or bot.row["name"]
+        system = (f"{bot.ai.get('persona') or ''}\n\nYou are {name}, hanging out in a chat. It has been quiet for a while. You may say "
+                  "something on your own, like a person would: a thought on what was being talked about, a follow-up, a joke. Keep it "
+                  "short and natural, don't greet everyone or announce yourself. If you have nothing worth saying, answer exactly SKIP.\n"
+                  + style.prompt(bot.ai["style"]))
+        user = f"Recent chat:\n{self.transcript(scope)}\n\nSay something, or SKIP."
+        text, _ = await bot.router.ask(bot.brain.chain_for(scope) if not bot.ai.get("autonomy_chain") else bot.ai["autonomy_chain"],
+                                       system, [{"role": "user", "content": user}], bot_id=bot.row["id"], timeout=60)
+        text = re.sub(r"\[[^\]\n]*\]", "", str(text or "")).strip()
+        if not text or text.upper().startswith("SKIP"):
+            return False
+        turn = dataclasses.replace(c["turn"], text="", extra=dict(c["turn"].extra))
+        parts = style.messages(text, bot.ai["style"])
+        async with bot.typing(turn):
+            for i, m in enumerate(parts):
+                if i:
+                    await asyncio.sleep(style.typing_delay(bot.ai["style"], m))
+                await bot.send_text(turn, m)
+        day = local_now(self.cfg["timezone"], datetime.datetime.fromtimestamp(now or time.time(), datetime.timezone.utc)).date()
+        self.daily[(scope, day)] = self.daily.get((scope, day), 0) + 1
+        self.daily = {k: v for k, v in self.daily.items() if k[1] >= day - datetime.timedelta(days=1)}
+        self.spoke(scope, " ".join(parts), now)
+        bot.store.add_history(bot.row["id"], scope, "assistant", "\n".join(parts), name)
+        log.info("said something on its own in %s", scope, extra={"bot": bot.row["id"]})
+        return True
+
+    # -- background loop --
+    def ensure_idle(self):
+        if self.task is None or self.task.done():
+            try:
+                self.task = asyncio.get_running_loop().create_task(self._idle())
+            except RuntimeError:
+                pass
+
+    async def _idle(self):
+        while True:
+            await asyncio.sleep(30)
+            try:
+                await self.tick()
+            except Exception:  # noqa: BLE001
+                log.exception("autonomy tick failed")
+
+    def stop(self):
+        if self.task:
+            self.task.cancel()
+            self.task = None
+
+
+def custom_names(emojis, limit=30):
+    """names of a server's own emojis, for the system prompt"""
+    return [f":{e}:" for e in list(emojis)[:limit]]
+
+
+def prompt(custom=()):
+    extra = f" this server's own emojis: {' '.join(custom)}." if custom else ""
+    return ("\n[REACT]: you can react to the message you're answering with an emoji: [react: 😂] on its own line, on top of your words or "
+            "instead of them (write only the tag to just react). use it like a person would: sparingly, when it fits." + extra + "\n")

@@ -6,6 +6,7 @@ import random
 import time
 
 from .. import plugins, style
+from .. import autonomy
 from ..brain import Brain, Steps, Turn, user_scope
 from ..version import credits_text
 
@@ -61,6 +62,7 @@ class BotBase:
         self.log = logging.LoggerAdapter(logging.getLogger(f"sibyl.{self.platform}"), {"bot": row["id"]})
         self._plugins = (None, [])
         self.brain = Brain(self)
+        self.autonomy = autonomy.Autonomy(self)
         self.status = "starting"
         self.error = ""
         self.user_id = ""
@@ -197,7 +199,16 @@ class BotBase:
             self.recent = {k: v for k, v in self.recent.items() if v and now - v[-1] < window}
         return False
 
-    async def answer_turn(self, turn, ctx=None):
+    async def gate(self, turn, mentioned, replied, named):
+        """whether to act on a message: a Decision, or None to stay quiet. With autonomy off this is the plain reply rules."""
+        return await self.autonomy.gate(turn, mentioned, replied, named)
+
+    async def answer_turn(self, turn, ctx=None, decision=None):
+        if decision is not None and decision.action == "react":  # just an emoji: no model call, no message
+            await self.react(turn, decision.emoji)
+            return
+        if decision is not None and decision.reacts:
+            turn.extra["react"] = decision.emoji
         if ctx is None and self.looping(turn):
             self.log.info("not answering %s in %s: answered them %d times in %ds already", turn.author_name, turn.scope, LOOP_LIMIT, LOOP_WINDOW)
             return
@@ -219,9 +230,26 @@ class BotBase:
             self.log.info("answered %s in %s with %s / %s%s", turn.author_name, turn.scope, meta.get("provider"), meta.get("model"),
                           f" ({', '.join(reply.notes)})" if reply.notes else "")
             await self.deliver(turn, reply, ctx)
+            self.autonomy.spoke(turn.scope, chr(10).join(reply.messages))
+
+    async def react(self, turn, emoji):
+        """add a reaction to the message being answered; a refusal (no permission, an emoji the server doesn't know) is only logged"""
+        emoji = autonomy.clean_emoji(emoji)
+        if not emoji or not self.ai["features"].get("reactions", True):
+            return False
+        try:
+            ok = await self.add_reaction(turn, emoji)
+        except Exception as e:  # noqa: BLE001
+            self.log.info("couldn't react with %s: %s", emoji, e)
+            return False
+        if ok:
+            self.autonomy.spoke(turn.scope)
+        return bool(ok)
 
     async def deliver(self, turn, reply, ctx=None):
         st = self.ai["style"]
+        for emoji in list(dict.fromkeys(reply.reactions))[:2]:
+            await self.react(turn, emoji)
         msgs = list(reply.messages)
         first = True
         if reply.ui:
@@ -251,7 +279,7 @@ class BotBase:
         raise NotImplementedError
 
     async def stop(self):
-        pass
+        self.autonomy.stop()
 
     def typing(self, turn):
         """async context manager that shows typing in turn's channel"""
@@ -264,6 +292,14 @@ class BotBase:
     async def edit_text(self, turn, handle, text):
         """change a message send_text sent. Platforms that can't, or a lost handle: the new text goes out as a new message."""
         await self.send_text(turn, text)
+
+    async def add_reaction(self, turn, emoji):
+        """put an emoji on the message `turn` answers. True when it went on. Platforms that can't: False."""
+        return False
+
+    def custom_emojis(self, turn):
+        """names of the server's own emojis the AI may use (for the prompt)"""
+        return []
 
     async def send_ui(self, turn, text, entry, ctx=None):
         await self.send_text(turn, text)  # platforms without dynamic UI just send the words

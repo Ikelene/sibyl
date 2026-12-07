@@ -379,6 +379,7 @@ async function pageFeatures() {
   const [c, chains] = await Promise.all([api("GET", "/api/ai"), api("GET", "/api/chains")]);
   topbar("Features", "What the AI can do, on every bot. A feature can use its own model chain, like a stronger model for writing emails.");
   const f = c.features;
+  const a = c.autonomy;
   const chainOpts = [["", "same as chat"], ...chains.map((x) => [x.name, x.name])];
   const model = (name, hint) => field("Model chain", `${name}_chain`, c[`${name}_chain`], { type: "select", options: chainOpts, hint });
   const card = (ico, title, body) => `<fieldset><legend>${icon(ico)}${title}</legend><div class="stack">${body}</div></fieldset>`;
@@ -400,6 +401,27 @@ async function pageFeatures() {
     ${card("mail", "Email", `
       ${toggle("On", "features.email", f.email, "Sends email through the SMTP server in Settings. Owner only, unless you change that there.")}
       ${model("email", "Writes the email properly from the chat model's draft. Same as chat: the draft goes out as it is.")}`)}
+    ${card("server", "Computer", `
+      ${toggle("On", "features.computer", f.computer, "Gives it a sandboxed computer, for everyone who talks to it: it writes and runs code, clones repos, hosts what it makes and opens pull requests. Each conversation gets a throwaway container with no way onto your network. Set up Docker, hosting and GitHub under Settings, Computer.")}
+      ${model("computer", "Drives the computer once it starts using it. A strong model works best here, like a Claude subscription provider. Same as chat: the chat model does it all.")}`)}
+    ${card("sparkles", "Act on his own", `
+      ${toggle("On", "features.autonomy", f.autonomy, "It chooses for itself: a ping is no longer forced. It can answer its name, a follow-up or anything it finds worth a word, react instead of replying, ignore a message, or speak up after a quiet while. Cheap checks run first, and only likely messages go to the model below.")}
+      ${model("autonomy", "Decides whether to answer, react or stay quiet, on many messages. Pick a cheap, fast model.")}
+      <div class="grid g2">
+        ${field("How chatty (0-100)", "autonomy.chatty", a.chatty, { type: "number", min: 0, max: 100, hint: "Scales how often it takes an interest in things nobody said to it. 0 = only when addressed." })}
+        ${field("Follow-up window (min)", "autonomy.followup_minutes", a.followup_minutes, { type: "number", min: 0, max: 120, hint: "After it speaks, messages in that channel count as follow-ups for this long." })}
+        ${field("Quiet before speaking up, at least (min)", "autonomy.spont_min", a.spont_min, { type: "number", min: 1 })}
+        ${field("Quiet before speaking up, at most (min)", "autonomy.spont_max", a.spont_max, { type: "number", min: 1 })}
+        ${field("Unprompted messages per channel a day", "autonomy.spont_per_day", a.spont_per_day, { type: "number", min: 0, max: 50, hint: "0 = it never starts talking by itself." })}
+        ${field("Pause between its own words (s)", "autonomy.cooldown", a.cooldown, { type: "number", min: 0 })}
+        ${field("Quiet hours start", "autonomy.quiet_start", a.quiet_start, { placeholder: "23:00" })}
+        ${field("Quiet hours end", "autonomy.quiet_end", a.quiet_end, { placeholder: "08:00", hint: "Edmonton time. No unprompted words, no joining in; direct pings still work. Empty: no quiet hours." })}
+        ${field("Only in these channels", "autonomy.allow", a.allow, { placeholder: "channel ids, comma separated", hint: "Empty: any channel it can read." })}
+        ${field("Never in these channels", "autonomy.deny", a.deny, { placeholder: "channel ids, comma separated" })}
+      </div>
+      ${toggle("Always answer the owner", "autonomy.owner_always", a.owner_always, "Its owner's pings and name always get an answer.")}`)}
+    ${card("heart", "Reactions", `
+      ${toggle("On", "features.reactions", f.reactions, "It may put an emoji on a message, instead of or on top of a reply. Needs the Add Reactions permission.")}`)}
     ${card("eye", "Pictures", `
       ${toggle("On", "features.images", f.images, "Looks at pictures people send.")}
       ${model("images", "Answers messages with pictures in them. Pick a model that can see, like qwen3-vl.")}`)}
@@ -700,6 +722,21 @@ async function pageSettings() {
       ${field("Allowed recipients", "email.allowed", s["email.allowed"], { placeholder: "anyone", hint: "Addresses or @domains, comma separated. Empty: anyone." })}
       <div>${toggle("Owner only", "email.owner_only", s["email.owner_only"], "Only a bot's owner can make it send email.")}</div>
       <div class="row" style="align-items:end"><input id="tto" data-nodirty placeholder="test@example.com" style="flex:1"><button type="button" id="tmail">${icon("send")}Send test</button></div>
+    </div></fieldset>
+    <fieldset><legend>${icon("server")}Computer: sandbox and hosting</legend><div class="grid g3">
+      ${field("Sandbox image", "computer.image", s["computer.image"], { hint: "Built from computer/Dockerfile. Containers run on the sibyl-sandbox network (deploy/sandbox-net.sh)." })}
+      ${field("Hosting domain", "computer.host_domain", s["computer.host_domain"], { placeholder: "sites.example.com", hint: "Hosted things get name-abc123.<this domain>, needing a wildcard DNS record to the static host port. Empty: hosting is off." })}
+      ${field("Hosting scheme", "computer.host_scheme", s["computer.host_scheme"], { type: "select", options: [["https", "https"], ["http", "http"]] })}
+      ${field("Command time limit (s)", "computer.command_seconds", s["computer.command_seconds"], { type: "number", min: 5, max: 600 })}
+      ${field("Idle until removed (min)", "computer.idle_minutes", s["computer.idle_minutes"], { type: "number", min: 1 })}
+      ${field("Hosted sites kept (days)", "computer.site_days", s["computer.site_days"], { type: "number", min: 1 })}
+      ${field("Memory per sandbox", "computer.memory", s["computer.memory"], { placeholder: "1g" })}
+      ${field("CPUs per sandbox", "computer.cpus", s["computer.cpus"], { placeholder: "1.0" })}
+      ${field("Disk per sandbox (MB)", "computer.disk_mb", s["computer.disk_mb"], { type: "number", min: 64 })}
+    </div></fieldset>
+    <fieldset><legend>${icon("git")}Computer: GitHub</legend><div class="grid g2">
+      ${secret("GitHub token", "computer.github_token", "A fine-grained token for the account it opens pull requests with (contents and pull requests write). It stays in Sibyl: it is never put into a sandbox.")}
+      ${field("Repos it may open PRs on", "computer.github_allowed", s["computer.github_allowed"], { placeholder: "owner, owner/*, owner/repo", hint: "Comma separated. Empty: any repo the token can reach." })}
     </div></fieldset>
     <fieldset><legend>${icon("download")}Updates</legend><div class="grid g3">
       <div>${toggle("Check for updates", "updates.check", s["updates.check"], "Asks GitHub for the newest commit. Each bot DMs its owner once per new version.")}</div>
