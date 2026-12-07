@@ -5,7 +5,7 @@ import logging
 import random
 import time
 
-from .. import plugins, style
+from .. import emojis, plugins, style
 from ..brain import Brain, Steps, Turn, user_scope
 from ..version import credits_text
 
@@ -67,6 +67,8 @@ class BotBase:
         self.user_name = ""
         self.locks = {}
         self.recent = {}  # (scope, author) -> times it answered them, for the loop guard
+        self._emoji_ids = {}   # place -> {name: id}, read from the store once
+        self.no_emoji = set()  # place|server that refused a message with our emojis (no "use external emojis"): plain there
 
     @property
     def ai(self):
@@ -245,6 +247,40 @@ class BotBase:
                 await ctx.answer(reply.gif)
             else:
                 await self.send_text(turn, reply.gif)
+
+    # ---- status-line emojis ----
+    def emoji_place(self, turn):
+        """where this turn's emojis live ("app", "ember:<host>", "fluxer:<guild>"), '' for none. Platforms override it."""
+        return ""
+
+    def emoji_ids(self, place):
+        if place not in self._emoji_ids:
+            self._emoji_ids[place] = self.store.emojis(self.row["id"], place)
+        return self._emoji_ids[place]
+
+    def save_emojis(self, place, ids):
+        self.store.set_emojis(self.row["id"], place, ids)
+        self._emoji_ids[place] = dict(ids)
+
+    def emoji_for(self, kind, turn=None):
+        """the emoji to put in front of a status line for `kind` ("search", "computer.run", ...), or '' when this platform
+        or place has none"""
+        name = emojis.name_for(kind)
+        place = self.emoji_place(turn) if name else ""
+        if not place or self._refused_key(place, turn) in self.no_emoji:
+            return ""
+        return emojis.fmt(name, self.emoji_ids(place).get(name))
+
+    @staticmethod
+    def _refused_key(place, turn):
+        return f"{place}|{getattr(turn, 'guild_id', '') or 'dm'}"
+
+    def emoji_refused(self, turn, error):
+        place = self.emoji_place(turn)
+        if place:
+            self.no_emoji.add(self._refused_key(place, turn))
+            self.log.info("%s (server %s) refused our emojis (%s): status lines there go out without them until a restart", place,
+                          getattr(turn, "guild_id", "") or "dm", str(error)[:200])
 
     # ---- a platform fills these in ----
     async def start(self):

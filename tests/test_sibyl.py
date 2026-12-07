@@ -373,3 +373,180 @@ class LocalOnlyTests(unittest.TestCase):
         # a forwarded port: a public address straight in
         self.assertFalse(is_local(self.req("8.8.8.8", "24.64.10.20:8710")))
         self.assertFalse(is_local(self.req("203.0.113.5", "24.64.10.20:8710")))
+
+
+class IconBot(FakeBot):
+    """a FakeBot whose platform has status-line emojis, like Discord's application emojis"""
+    def emoji_place(self, turn):
+        return "app"
+
+
+class EmojiTests(unittest.TestCase):
+    KINDS = ["search", "browse", "email", "remember", "forget", "ui", "gif", "computer.run", "computer.write", "computer.read",
+             "computer.clone", "computer.host", "computer.pr", "working", "done", "failed"]
+
+    def turn(self, bot, guild="1"):
+        return Turn(bot=bot, scope=f"discord:{guild}:2", text="hi", author_id="42", author_name="nat", guild_id=guild)
+
+    def test_every_kind_has_a_picture(self):
+        from sibyl_app import emojis
+        self.assertEqual(emojis.name_for("computer.run"), "sibyl_computer_run")
+        self.assertIsNone(emojis.name_for(None))
+        for k in self.KINDS:
+            name = emojis.name_for(k)
+            self.assertIn(name, emojis.names(), k)
+            self.assertLessEqual(len(name), 32)
+            self.assertTrue(emojis.png(name).startswith(b"\x89PNG"), k)
+
+    def test_no_icon_by_default(self):
+        bot = FakeBot(temp_store(), StubRouter([]))
+        self.assertEqual(bot.emoji_for("search", self.turn(bot)), "")
+        bot2 = IconBot(temp_store(), StubRouter([]))
+        self.assertEqual(bot2.emoji_for("search", self.turn(bot2)), "")  # nothing uploaded yet
+        self.assertEqual(bot2.emoji_for(None, self.turn(bot2)), "")
+
+    def test_steps_prefix_keeps_and_fails(self):
+        from sibyl_app.brain import Steps
+        s = temp_store()
+        bot = IconBot(s, StubRouter([]))
+        bot.save_emojis("app", {"sibyl_search": "11", "sibyl_failed": "99"})
+        self.assertEqual(s.emojis(bot.row["id"], "app"), {"sibyl_search": "11", "sibyl_failed": "99"})
+        steps = Steps(bot, self.turn(bot))
+
+        async def go():
+            a = await steps.start("searching the web: x", kind="search")
+            self.assertEqual(bot.sent[a], "<:sibyl_search:11> *searching the web: x...*")
+            await steps.done(a, "searched the web: x")
+            b = await steps.start("reading: y", kind="browse")  # no emoji for browse: plain
+            await steps.done(b, "reading failed: nope", failed=True)
+            await steps.start("thinking")  # no kind
+        asyncio.run(go())
+        self.assertEqual(bot.sent, ["<:sibyl_search:11> *searched the web: x*", "<:sibyl_failed:99> *reading failed: nope*", "*thinking...*"])
+
+    def test_a_place_that_refuses_emojis_gets_plain_lines(self):
+        from sibyl_app.brain import Steps
+
+        class Picky(IconBot):
+            async def send_text(self, turn, text):
+                if "<:" in text and turn.guild_id == "1":
+                    raise RuntimeError("HTTP 403: no_external_emojis")
+                return await super().send_text(turn, text)
+        bot = Picky(temp_store(), StubRouter([]))
+        bot.save_emojis("app", {"sibyl_search": "11"})
+
+        async def go():
+            await Steps(bot, self.turn(bot)).start("searching", kind="search")
+            await Steps(bot, self.turn(bot)).start("searching", kind="search")
+            await Steps(bot, self.turn(bot, guild="7")).start("searching", kind="search")  # another server still has them
+        asyncio.run(go())
+        self.assertEqual(bot.sent, ["*searching...*", "*searching...*", "<:sibyl_search:11> *searching...*"])
+
+    def test_show_its_work_puts_the_icons_on(self):
+        from unittest import mock
+        s = temp_store()
+        s.save_ai({"style": {"typing_min": 0, "typing_max": 0}, "features": {"web": True, "verbose": True}})
+        bot = IconBot(s, StubRouter(["let me check\n[search: weather]", "sunny\n[remember: likes sun]"]))
+        bot.save_emojis("app", {"sibyl_search": "1", "sibyl_remember": "2"})
+        with mock.patch("sibyl_app.brain.web.search", mock.AsyncMock(return_value=[])):
+            asyncio.run(bot.answer_turn(Turn(bot=bot, scope="discord:1:2", text="weather?", author_id="42", author_name="nat",
+                                             guild_id="1", owner_space=True)))
+        self.assertEqual(bot.sent, ["let me check", "<:sibyl_search:1> *searched the web: weather (0 results)*", "sunny",
+                                    "<:sibyl_remember:2> *remembered: likes sun*"])
+
+    def test_sync_lists_first_and_skips_what_exists(self):
+        from sibyl_app import emojis
+        calls = []
+
+        async def request(method, path, body):
+            calls.append((method, path, body))
+            if method == "GET":
+                return {"items": [{"name": "sibyl_search", "id": "5"}, {"name": "someone_else", "id": "6"}]}
+            return {"id": "n" + body["name"]}
+        ids = asyncio.run(emojis.sync(request, "/applications/1/emojis", wanted=["sibyl_search", "sibyl_browse", "sibyl_done"]))
+        self.assertEqual(ids, {"sibyl_search": "5", "sibyl_browse": "nsibyl_browse", "sibyl_done": "nsibyl_done"})
+        posts = [c for c in calls if c[0] == "POST"]
+        self.assertEqual([c[2]["name"] for c in posts], ["sibyl_browse", "sibyl_done"])
+        self.assertTrue(posts[0][2]["image"].startswith("data:image/png;base64,iVBOR"))
+
+        calls.clear()
+        self.assertEqual(asyncio.run(emojis.sync(request, "/guilds/1/emojis", create=False)), {"sibyl_search": "5"})
+        self.assertEqual([c[0] for c in calls], ["GET"])
+
+    def test_sync_stops_at_the_first_refusal(self):
+        from sibyl_app import emojis
+        posts = []
+
+        async def request(method, path, body):
+            if method == "GET":
+                return []  # Fluxer answers with a plain list
+            posts.append(body["name"])
+            raise RuntimeError("HTTP 403: missing permissions")
+        self.assertEqual(asyncio.run(emojis.sync(request, "/guilds/1/emojis")), {})
+        self.assertEqual(len(posts), 1)
+
+    def test_discord_uploads_application_emojis_once(self):
+        from sibyl_app import emojis
+        from sibyl_app.platforms.discord_bot import DiscordBot
+        s = temp_store()
+        bot = DiscordBot(s.bot(s.save_bot({"name": "S", "platform": "discord", "token": "t", "owner_id": "42", "config": {}})), s, StubRouter([]))
+        bot.client._connection.application_id = 77
+        calls = []
+
+        async def request(route, **kw):
+            calls.append((route.method, route.path, kw.get("json")))
+            if route.method == "GET":
+                return {"items": [{"name": n, "id": str(i)} for i, n in enumerate(emojis.names()) if n != "sibyl_gif"]}
+            return {"id": "123", "name": kw["json"]["name"]}
+        bot.client.http.request = request
+        asyncio.run(bot.sync_emojis())
+        self.assertEqual(calls[0], ("GET", "/applications/77/emojis", None))
+        self.assertEqual([(m, p, b["name"]) for m, p, b in calls[1:]], [("POST", "/applications/77/emojis", "sibyl_gif")])
+        self.assertEqual(bot.emoji_for("gif"), "<:sibyl_gif:123>")
+        self.assertEqual(len(s.emojis(bot.row["id"], "app")), len(emojis.names()))
+
+    def test_ember_learns_ids_from_the_owner(self):
+        from types import SimpleNamespace
+
+        from sibyl_app import emojis
+        from sibyl_app.platforms.ember import EmberBot
+        s = temp_store()
+        bot = EmberBot(s.bot(s.save_bot({"name": "S", "platform": "ember", "token": "t", "owner_id": "42", "config": {}})), s, StubRouter([]))
+        conn = SimpleNamespace(label="chat.nookara.cc", dm_only=False)
+        t = bot._turn(conn, {"author": {"id": "42"}, "guild_id": "3", "channel_id": "4"}, "")
+        self.assertEqual(bot.emoji_for("search", t), "")
+        self.assertIn("Use external emojis", bot.emoji_report(t))
+        found = bot.learn_emojis(t, "here <:sibyl_search:e0123456789> <:sibyl_nope:e1> <:party:e2>")
+        self.assertEqual(found, {"sibyl_search": "e0123456789"})
+        self.assertEqual(bot.emoji_for("search", t), "<:sibyl_search:e0123456789>")
+        self.assertEqual(s.emojis(bot.row["id"], "ember:chat.nookara.cc"), {"sibyl_search": "e0123456789"})
+        self.assertEqual(emojis.learn("<:sibyl_done:e1> <a:sibyl_failed:e2>"), {"sibyl_done": "e1", "sibyl_failed": "e2"})
+        dm = SimpleNamespace(label="nookara.cc", dm_only=True)
+        self.assertEqual(bot.emoji_place(bot._turn(dm, {"author": {"id": "42"}, "channel_id": "9"}, "")), "")
+
+    def test_fluxer_adds_emojis_only_in_the_owners_guilds(self):
+        from sibyl_app import emojis
+        from sibyl_app.platforms.fluxer import FluxerBot
+        s = temp_store()
+        bot = FluxerBot(s.bot(s.save_bot({"name": "S", "platform": "fluxer", "token": "t", "owner_id": "42", "config": {}})), s, StubRouter([]))
+
+        class Conn:
+            def __init__(self):
+                self.calls = []
+
+            async def guild(self, gid):
+                return {"owner_id": "42" if gid == "mine" else "8"}
+
+            async def req(self, method, path, json=None):
+                self.calls.append((method, path))
+                return [{"name": "sibyl_search", "id": "5"}] if method == "GET" else {"id": "9" + json["name"]}
+        conn = Conn()
+        asyncio.run(bot.check_emojis(conn, "theirs"))
+        self.assertEqual(conn.calls, [("GET", "/guilds/theirs/emojis")])
+        self.assertEqual(s.emojis(bot.row["id"], "fluxer:theirs"), {"sibyl_search": "5"})
+        conn.calls.clear()
+        asyncio.run(bot.check_emojis(conn, "mine"))
+        self.assertEqual(len(conn.calls), len(emojis.names()))  # one list, then every missing one
+        self.assertEqual(len(s.emojis(bot.row["id"], "fluxer:mine")), len(emojis.names()))
+        self.assertIsNotNone(s.pref(bot.row["id"], "emojis:fluxer:mine", "checked"))
+        t = Turn(bot=bot, scope="fluxer:x:mine:1", text="", author_id="1", author_name="a", guild_id="mine", extra={"conn": conn})
+        self.assertEqual(bot.emoji_for("done", t), "<:sibyl_done:9sibyl_done>")  # checked today: no new check spawned

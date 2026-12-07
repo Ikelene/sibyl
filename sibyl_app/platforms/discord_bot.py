@@ -5,6 +5,7 @@ import base64
 import discord
 from discord import app_commands
 
+from .. import emojis
 from ..brain import strip_mention
 from .base import COMMANDS, BotBase, Ctx, slash_arg, turn_for
 
@@ -20,6 +21,7 @@ class DiscordBot(BotBase):
         intents.message_content = True
         self.client = discord.Client(intents=intents, allowed_mentions=discord.AllowedMentions.none())
         self.tree = app_commands.CommandTree(self.client)
+        self._emojis_synced = False
         self._setup_events()
         self._setup_slash()
 
@@ -36,6 +38,9 @@ class DiscordBot(BotBase):
                 await self.tree.sync()
             except Exception as e:  # noqa: BLE001
                 self.log.warning("syncing slash commands failed: %s", e)
+            if not self._emojis_synced:  # on_ready comes again after every reconnect: once per start is enough
+                self._emojis_synced = True
+                asyncio.create_task(self.sync_emojis())
 
         @c.event
         async def on_message(message):
@@ -125,6 +130,25 @@ class DiscordBot(BotBase):
         else:
             cb = run
         return app_commands.Command(name=name, description=desc, callback=app_commands.describe(text=arg[0][:100])(cb))
+
+    # ---- status-line emojis: application emojis, usable in every server and DM without any permission ----
+    def emoji_place(self, turn):
+        return "app"
+
+    async def sync_emojis(self):
+        app = self.client.application_id
+
+        async def request(method, path, body):
+            kw = {} if body is None else {"json": body}
+            return await self.client.http.request(discord.http.Route(method, path), **kw)
+        try:
+            ids = await emojis.sync(request, f"/applications/{app}/emojis")
+        except Exception as e:  # noqa: BLE001 - no icons then, and the status lines still go out
+            self.log.warning("couldn't list the application emojis: %s", e)
+            return
+        if ids != self.emoji_ids("app"):
+            self.save_emojis("app", ids)
+        self.log.info("status-line emojis ready: %d of %d", len(ids), len(emojis.names()))
 
     # ---- I/O ----
     def typing(self, turn):

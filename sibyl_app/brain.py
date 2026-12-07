@@ -56,6 +56,7 @@ class Steps:
     def __init__(self, bot, turn):
         self.bot, self.turn = bot, turn
         self.spoken = []
+        self.kinds = []  # (handle, kind) of the status lines sent, so done() keeps the same icon
 
     async def say(self, text):
         st = self.bot.ai["style"]
@@ -66,17 +67,43 @@ class Steps:
             await self.bot.send_text(self.turn, m)
             self.spoken.append(m)
 
-    async def start(self, label):
+    async def start(self, label, kind=None):
+        """sends "<icon> *label...*" and returns the handle done() edits. `kind` picks the icon ("search", "computer.run"...)."""
+        icon = self.bot.emoji_for(kind, self.turn)
         try:
-            return await self.bot.send_text(self.turn, f"*{label}...*")
+            handle = await self._line(icon, f"{label}...")
         except Exception as e:  # noqa: BLE001 - a status line is never worth failing the answer over
             log.debug("status line failed: %s", e)
+            return None
+        self.kinds.append((handle, kind))
+        return handle
 
-    async def done(self, handle, label):
+    async def done(self, handle, label, failed=False):
+        kind = "failed" if failed else next((k for h, k in self.kinds if h is handle and h is not None), None)
+        icon = self.bot.emoji_for(kind, self.turn)
         try:
-            await self.bot.edit_text(self.turn, handle, f"*{label}*")
+            try:
+                await self.bot.edit_text(self.turn, handle, self._text(icon, label))
+            except Exception as e:  # noqa: BLE001
+                if not icon:
+                    raise
+                self.bot.emoji_refused(self.turn, e)
+                await self.bot.edit_text(self.turn, handle, self._text("", label))
         except Exception as e:  # noqa: BLE001
             log.debug("status edit failed: %s", e)
+
+    @staticmethod
+    def _text(icon, label):
+        return f"{icon} *{label}*" if icon else f"*{label}*"
+
+    async def _line(self, icon, label):
+        try:
+            return await self.bot.send_text(self.turn, self._text(icon, label))
+        except Exception as e:  # noqa: BLE001 - the place may refuse our emojis (Ember without "use external emojis")
+            if not icon:
+                raise
+            self.bot.emoji_refused(self.turn, e)
+            return await self.bot.send_text(self.turn, self._text("", label))
 
 
 class _NoSteps:
@@ -86,10 +113,10 @@ class _NoSteps:
     async def say(self, text):
         pass
 
-    async def start(self, label):
+    async def start(self, label, kind=None):
         return None
 
-    async def done(self, handle, label):
+    async def done(self, handle, label, failed=False):
         pass
 
 
@@ -214,7 +241,7 @@ class Brain:
         searx = self.store.get("web.search_url") or ""
         for name, value, _, _ in found:
             what = "searching the web" if name == "search" else "reading"
-            line = await steps.start(f"{what}: {_short(value)}")
+            line = await steps.start(f"{what}: {_short(value)}", kind=name)
             try:
                 if name == "search":
                     results = await web.search(value, searx)
@@ -228,7 +255,7 @@ class Brain:
                     await steps.done(line, f"read: {_short(title or value)}")
             except Exception as e:  # noqa: BLE001
                 out.append(f"[{name.upper()} FAILED for '{value}']: {e}")
-                await steps.done(line, f"{what} failed: {_short(e)}")
+                await steps.done(line, f"{what} failed: {_short(e)}", failed=True)
         return "\n\n".join(out)
 
     async def run_actions(self, turn, raw, reply, steps=QUIET):
@@ -242,7 +269,7 @@ class Brain:
                     notes.append("(only my owner can have me send email)")
                     continue
                 to, subject, body = mail.parse(value)
-                line = await steps.start(f"sending an email to {to}")
+                line = await steps.start(f"sending an email to {to}", kind="email")
                 if self.config.get("email_chain"):
                     try:
                         subject, body, meta = await self.write_email(turn, to, subject, body)
@@ -256,14 +283,14 @@ class Brain:
                     await steps.done(line, f"emailed {to}: {_short(subject, 60)}")
                 except Exception as e:  # noqa: BLE001
                     notes.append(f"(the email didn't go out: {e})")
-                    await steps.done(line, f"the email to {to} didn't go out")
+                    await steps.done(line, f"the email to {to} didn't go out", failed=True)
             elif name == "remember" and self.memories_ok(turn) and value:
-                line = await steps.start(f"remembering: {_short(value)}")
+                line = await steps.start(f"remembering: {_short(value)}", kind="remember")
                 self.store.add_memory(None, user_scope(turn), value[:500], subject=turn.author_name)
                 reply.notes.append(f"remembered: {value[:80]}")
                 await steps.done(line, f"remembered: {_short(value)}")
             elif name == "forget" and self.memories_ok(turn) and value:
-                line = await steps.start(f"forgetting: {_short(value)}")
+                line = await steps.start(f"forgetting: {_short(value)}", kind="forget")
                 gone = self.store.memories(bid, user_scope(turn), search=value[:100], limit=3)
                 for m in gone:
                     self.store.delete_memory(m["id"])
@@ -307,9 +334,9 @@ class Brain:
         if f.get("gifs") and self.gifs.available() and (gif_tag is not None or (wants_gif and gifs.asked(turn.text))):
             reply.gif = await self.gifs.find(gif_tag or turn.text) or ""
         if ui_tag:
-            line = await steps.start(f"building: {_short(ui_tag)}")
+            line = await steps.start(f"building: {_short(ui_tag)}", kind="ui")
             reply.ui = await self.ui.build(ui_tag, turn.text)
-            await steps.done(line, "built it" if reply.ui else "couldn't build that")
+            await steps.done(line, "built it" if reply.ui else "couldn't build that", failed=not reply.ui)
 
         if verbose:
             await steps.say("\n".join(notes))

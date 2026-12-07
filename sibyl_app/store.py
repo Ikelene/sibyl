@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS usage (
     id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, bot_id INTEGER, provider_id INTEGER, model TEXT NOT NULL,
     ok INTEGER NOT NULL, ms INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS usage_ts ON usage (ts);
+CREATE TABLE IF NOT EXISTS emojis (bot_id INTEGER NOT NULL, place TEXT NOT NULL, name TEXT NOT NULL, eid TEXT NOT NULL,
+    PRIMARY KEY (bot_id, place, name));
 """
 
 DEFAULT_SETTINGS = {
@@ -249,7 +251,7 @@ class Store:
 
     def delete_bot(self, bid):
         with self.lock:
-            for t in ("bots WHERE id", "history WHERE bot_id", "prefs WHERE bot_id", "memories WHERE bot_id"):
+            for t in ("bots WHERE id", "history WHERE bot_id", "prefs WHERE bot_id", "memories WHERE bot_id", "emojis WHERE bot_id"):
                 self.db.execute(f"DELETE FROM {t} = ?", (bid,))
 
     # ---- memories ----
@@ -316,6 +318,17 @@ class Store:
         else:
             self.run("INSERT INTO prefs (bot_id, scope, key, value) VALUES (?,?,?,?) ON CONFLICT(bot_id, scope, key) DO UPDATE SET value = excluded.value",
                      (bot_id, scope, key, json.dumps(value)))
+
+    # ---- the status-line emojis a bot uploaded or learned. place: "app" (Discord), "ember:<host>", "fluxer:<guild>" ----
+    def emojis(self, bot_id, place):
+        return {r["name"]: r["eid"] for r in self.q("SELECT name, eid FROM emojis WHERE bot_id = ? AND place = ?", (bot_id, place))}
+
+    def set_emojis(self, bot_id, place, ids):
+        """replaces what the bot knows for one place with `ids` ({name: emoji id})"""
+        with self.lock:
+            self.db.execute("DELETE FROM emojis WHERE bot_id = ? AND place = ?", (bot_id, place))
+            self.db.executemany("INSERT INTO emojis (bot_id, place, name, eid) VALUES (?,?,?,?)",
+                                [(bot_id, place, n, str(e)) for n, e in ids.items()])
 
     # ---- logs + usage ----
     def log(self, level, source, message, bot_id=None):
