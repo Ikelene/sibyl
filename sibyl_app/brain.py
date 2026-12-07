@@ -406,7 +406,7 @@ class Brain:
         computing = bool(f.get("computer"))
         rounds = MAX_COMPUTER_ROUNDS if computing else MAX_TOOL_ROUNDS
         for n in range(rounds + 1):
-            raw, reply.meta = await self.router.ask(chain, system, messages, bot_id=self.bot.row["id"])
+            raw, reply.meta = await self.router.ask(chain, system, messages, bot_id=self.bot.row["id"], is_owner=turn.is_owner)
             found = tools.find(raw)
             lookups = [t for t in found if t[0] in ("search", "browse")] if f.get("web") else []
             actions = [t for t in found if t[0] in tools.COMPUTER] if computing else []

@@ -6,8 +6,12 @@ of the next step, and so on, until one answers. So when a key is out of credit, 
 
 Messages handed to a provider are plain dicts: {"role": "user"|"assistant", "content": str, "images": [(mime, base64)]}."""
 import asyncio
+import base64
 import json
 import logging
+import os
+import shutil
+import tempfile
 import time
 
 import aiohttp
@@ -21,7 +25,13 @@ KINDS = {
     "openrouter": {"label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "needs_key": True},
     "ollama": {"label": "Ollama (local)", "base_url": "http://127.0.0.1:11434", "needs_key": False},
     "compatible": {"label": "OpenAI-compatible", "base_url": "http://127.0.0.1:8080/v1", "needs_key": False},
+    # subscription kinds: a CLI signed in on this machine does the asking, no API key
+    "claude_code": {"label": "Claude subscription", "base_url": "", "needs_key": False, "cli": "claude"},
+    "codex": {"label": "ChatGPT subscription", "base_url": "", "needs_key": False, "cli": "codex"},
 }
+CLI_KINDS = ("claude_code", "codex")
+CLAUDE_MODELS = ["sonnet", "opus", "haiku", "claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"]
+CODEX_MODELS = ["gpt-5", "gpt-5-codex", "gpt-5-mini"]
 
 
 class ProviderError(Exception):
@@ -84,6 +94,10 @@ class Provider:
             return await self._gemini(model, system, messages, opts, key)
         if k == "anthropic":
             return await self._anthropic(model, system, messages, opts, key)
+        if k == "claude_code":
+            return await self._claude_code(model, system, messages, opts)
+        if k == "codex":
+            return await self._codex(model, system, messages, opts)
         raise ProviderError(f"unknown provider kind {k}", retry_other=False)
 
     # -- OpenAI and everything that talks like it --
@@ -169,8 +183,108 @@ class Provider:
         data = await _post(self.base + "/messages", payload, headers, opts.get("timeout", 120))
         return "".join(p.get("text", "") for p in data.get("content") or [] if p.get("type") == "text")
 
+    # -- subscription CLIs (Claude Code, Codex): headless, no tools, one answer --
+    @property
+    def owner_only(self):
+        return bool(self.extra.get("owner_only"))
+
+    def _cli(self):
+        name = KINDS[self.kind]["cli"]
+        exe = (self.extra.get("command") or "").strip() or shutil.which(name)
+        if not exe:
+            raise ProviderError(f"the '{name}' command isn't installed on this machine (see docs/subscriptions.md)", retry_other=False)
+        return exe
+
+    async def _run_cli(self, argv, stdin_text, timeout, cwd=None):
+        try:
+            proc = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                                                        stderr=asyncio.subprocess.PIPE, cwd=cwd)
+        except FileNotFoundError:
+            raise ProviderError(f"can't run '{argv[0]}': not installed (see docs/subscriptions.md)", retry_other=False)
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(stdin_text.encode("utf-8")), timeout)
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            raise ProviderError(f"{os.path.basename(argv[0])} didn't answer within {int(timeout)}s")
+        return proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+    @staticmethod
+    def _login_hint(text):
+        low = (text or "").lower()
+        if any(w in low for w in ("not logged in", "login", "log in", "sign in", "unauthorized", "401", "authenticate", "credential")):
+            return " (not signed in? see docs/subscriptions.md)"
+        return ""
+
+    @staticmethod
+    def flatten(messages):
+        """the conversation as one transcript for a CLI that takes a single prompt"""
+        lines = []
+        for m in messages:
+            who = "assistant" if m["role"] == "assistant" else "user"
+            lines.append(f"[{who}]\n{m['content'] or '(picture)'}")
+        return "\n\n".join(lines) + "\n\n[assistant]\n"
+
+    def claude_argv(self, exe, model, system):
+        argv = [exe, "-p", "--output-format", "json", "--tools", "", "--max-turns", "1", "--strict-mcp-config",
+                "--disable-slash-commands", "--model", model]
+        if system:
+            argv += ["--system-prompt", system]
+        return argv
+
+    async def _claude_code(self, model, system, messages, opts):
+        argv = self.claude_argv(self._cli(), model, system)
+        prompt = "Continue this conversation with the next assistant message only.\n\n" + self.flatten(messages)
+        code, out, err = await self._run_cli(argv, prompt, opts.get("timeout", 180))
+        try:
+            data = json.loads(out)
+        except ValueError:
+            raise ProviderError(f"claude exited {code}: {(err or out).strip()[:300]}{self._login_hint(err + out)}")
+        if isinstance(data, list):  # (verbose output is a list of events: the last one is the result)
+            data = next((d for d in reversed(data) if isinstance(d, dict) and d.get("type") == "result"), {})
+        text = data.get("result")
+        if data.get("is_error") or code != 0 or not isinstance(text, str):
+            raise ProviderError(f"claude: {str(text or err or out).strip()[:300]}{self._login_hint(str(text) + err)}")
+        return text.strip()
+
+    def codex_argv(self, exe, model, workdir, outfile, images=()):
+        argv = [exe, "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral", "--color", "never",
+                "-C", workdir, "-m", model, "-o", outfile]
+        for path in images:
+            argv += ["-i", path]
+        return argv + ["-"]  # the prompt comes on stdin
+
+    async def _codex(self, model, system, messages, opts):
+        exe = self._cli()
+        with tempfile.TemporaryDirectory(prefix="sibyl-codex-") as work:
+            images = []
+            for m in messages:
+                for mime, b64 in m.get("images") or []:
+                    path = os.path.join(work, f"img{len(images)}.{mime.split('/')[-1].replace('jpeg', 'jpg')}")
+                    with open(path, "wb") as f:
+                        f.write(base64.b64decode(b64))
+                    images.append(path)
+            outfile = os.path.join(work, "answer.txt")
+            argv = self.codex_argv(exe, model, work, outfile, images)
+            prompt = ((f"[instructions]\n{system}\n\n" if system else "")
+                      + "Reply with the next assistant message only. Do not run commands or use tools.\n\n" + self.flatten(messages))
+            code, out, err = await self._run_cli(argv, prompt, opts.get("timeout", 240), cwd=work)
+            text = ""
+            if os.path.exists(outfile):
+                with open(outfile, encoding="utf-8", errors="replace") as f:
+                    text = f.read().strip()
+        if code != 0 or not text:
+            raise ProviderError(f"codex exited {code}: {(err or out).strip()[-300:] or 'no answer'}{self._login_hint(err + out)}")
+        return text
+
     # -- models list, for the web UI's model pickers --
     async def models(self):
+        if self.kind == "claude_code":
+            return list(CLAUDE_MODELS)
+        if self.kind == "codex":
+            return list(CODEX_MODELS)
         key = self.keys[0] if self.keys else None
         k = self.kind
         if k == "ollama":
@@ -219,9 +333,15 @@ class Router:
             raise ProviderError(f"chain '{chain['name']}' has no usable steps", retry_other=False)
         return chain["name"], steps
 
-    async def ask(self, chain_name, system, messages, bot_id=None, **opts):
-        """-> (text, {"provider": name, "model": model, "chain": name, "tried": n})"""
+    async def ask(self, chain_name, system, messages, bot_id=None, is_owner=True, **opts):
+        """-> (text, {"provider": name, "model": model, "chain": name, "tried": n}).
+        is_owner=False skips steps whose provider is set to "owner only" (the default is True: internal jobs aren't a person)."""
         name, steps = self._resolve(chain_name)
+        if not is_owner:
+            allowed = [(p, m) for p, m in steps if not p.owner_only]
+            if not allowed:
+                raise ProviderError("this chain only has owner-only models, and you're not my owner", retry_other=False)
+            steps = allowed
         errors = []
         tried = 0
         now = time.time()

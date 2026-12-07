@@ -475,6 +475,10 @@ async function botConversations(b) {
 }
 
 // ---- providers ----
+const SUB_KINDS = ["claude_code", "codex"];
+const subBlock = (p) => `<div class="muted small">Runs the signed-in ${p.kind === "codex" ? "Codex" : "Claude Code"} command on this machine, so there is no API key. Setup: docs/subscriptions.md.</div>
+      <div class="small" style="color:var(--bad)">Using a subscription through a bot may break the provider's terms and could get the account flagged or limited.</div>
+      ${toggle("Owner only", "extra.owner_only", !!(p.extra || {}).owner_only)}`;
 async function pageProviders() {
   topbar("Providers", "Where the AI comes from: cloud APIs, or Ollama on your own machine. Add several keys and they take over from each other.",
     `<span class="picker-wrap"><button class="primary" id="addp" aria-haspopup="true">${icon("plus")}Add provider</button></span>`);
@@ -487,9 +491,10 @@ async function pageProviders() {
     <div class="body stack">
       <div class="grid g2">${field("Name", "name", p.name)}${field("Type", "kind", p.kind, { type: "select", options: Object.entries(kinds).map(([k, v]) => [k, v.label]) })}</div>
       ${field("Base URL", "base_url", p.base_url, { placeholder: (kinds[p.kind] || {}).base_url, hint: "Empty: the standard address. For Ollama, where it runs, like http://192.168.1.50:11434." })}
+      ${SUB_KINDS.includes(p.kind) ? subBlock(p) : `
       <label class="f"><span>API keys</span><small>Tried top to bottom. A key that fails with an auth or quota error sits out for 30 minutes.</small></label>
       <div class="list-edit keys">${(p.keys.length ? p.keys : [""]).map((k, i) => keyRow(k, i)).join("")}</div>
-      <div><button type="button" class="sm addkey">${icon("plus")}Add key</button></div>
+      <div><button type="button" class="sm addkey">${icon("plus")}Add key</button></div>`}
       ${p.kind === "ollama" ? `<div class="grid g2">${field("Context size", "extra.num_ctx", (p.extra || {}).num_ctx || 8192, { type: "number" })}${field("Keep loaded for", "extra.keep_alive", (p.extra || {}).keep_alive || "15m")}</div>` : ""}
       ${toggle("Enabled", "enabled", p.enabled !== false)}
       <div class="models muted small"></div>
@@ -507,12 +512,12 @@ async function pageProviders() {
     form.onsubmit = async (ev) => {
       ev.preventDefault();
       const f = collect(form);
-      const body = { name: f.name, kind: f.kind, base_url: f.base_url, enabled: f.enabled, extra: f.extra || {}, keys: $$(".keys input", form).map((i) => i.value) };
+      const body = { name: f.name, kind: f.kind, base_url: f.base_url, enabled: f.enabled, extra: f.extra || {}, keys: SUB_KINDS.includes(f.kind) ? [] : $$(".keys input", form).map((i) => i.value) };
       try { if (id) await api("PUT", `/api/providers/${id}`, body); else await api("POST", "/api/providers", body); toast("saved"); pageProviders(); } catch (e) { fail(e); }
     };
     $("[name=kind]", form).onchange = () => { if (!id) { const k = $("[name=kind]", form).value; $("[name=name]", form).value = kinds[k].label; } };
-    $(".addkey", form).onclick = () => { const l = $(".keys", form); l.insertAdjacentHTML("beforeend", keyRow("", l.children.length)); wireKeys(form); };
-    wireKeys(form);
+    if ($(".addkey", form)) $(".addkey", form).onclick = () => { const l = $(".keys", form); l.insertAdjacentHTML("beforeend", keyRow("", l.children.length)); wireKeys(form); };
+    if ($(".keys", form)) wireKeys(form);
     if (!id) return;
     $(".del", form).onclick = async () => { if (!confirm("Delete this provider? Chains that use it skip it.")) return; await api("DELETE", `/api/providers/${id}`); pageProviders(); };
     $(".ls", form).onclick = async () => {
@@ -534,7 +539,8 @@ async function pageProviders() {
   render(ps);
   // Add provider: pick what kind first, then its card shows up, filled in for that kind
   const KIND_NOTES = { openai: "GPT models, with an API key", gemini: "Gemini models, with an API key", anthropic: "Claude models, with an API key",
-    openrouter: "hundreds of models behind one key", ollama: "models running on your own machine", compatible: "anything that speaks the OpenAI API" };
+    openrouter: "hundreds of models behind one key", ollama: "models running on your own machine", compatible: "anything that speaks the OpenAI API",
+    claude_code: "your Claude subscription via the claude command. may break its terms and risk the account", codex: "your ChatGPT subscription via the codex command. may break its terms and risk the account" };
   const add = (kind) => {
     const pl = $("#pl");
     const html = card({ name: (kinds[kind] || {}).label || kind, kind, base_url: "", keys: [], enabled: true, extra: {} });
