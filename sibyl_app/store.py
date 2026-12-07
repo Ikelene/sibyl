@@ -67,6 +67,9 @@ AI_DEFAULTS = {
     "persona": "You are Sibyl, a sharp, friendly AI that hangs out in this chat. You are helpful, a little witty, and you keep it real.",
     "chain": "",              # chain name; '' = the first chain
     "ui_chain": "",           # the chain that writes Ember dynamic UI ('' = the main one)
+    "web_chain": "",          # answers once search / browse results are in ('' = the main one)
+    "email_chain": "",        # writes the emails it sends ('' = the chat model's own draft goes out)
+    "images_chain": "",       # answers messages with pictures in them, a model that can see ('' = the main one)
     "history": 24,
     "style": {
         "enabled": True,

@@ -246,9 +246,10 @@ class App:
         bots = [dict(self._bot_out(b), **self.manager.status(b["id"])) for b in self.store.bots()]
         since = time.time() - 86400
         usage = self.store.usage_summary(since)
-        names = {p["id"]: p["name"] for p in self.store.providers()}
+        ps = {p["id"]: p for p in self.store.providers()}
         for u in usage:
-            u["provider"] = names.get(u["provider_id"], "deleted")
+            p = ps.get(u["provider_id"]) or {}
+            u["provider"], u["kind"] = p.get("name", "deleted"), p.get("kind", "")
         errors = self.store.q("SELECT * FROM logs WHERE level IN ('error','warning') ORDER BY id DESC LIMIT 8")
         counts = {
             "memories": self.store.one("SELECT COUNT(*) AS n FROM memories")["n"],

@@ -40,7 +40,7 @@ UI: no config files to edit.
 - **Plugins:** Python files that add a personality's own habits and commands (how Jarvis runs on Sibyl, see [PORTING-JARVIS.md](PORTING-JARVIS.md)).
 - **Credits:** every bot has a `credits` command: who made Sibyl, the repo, and the git commit and pull date it runs.
 - **Update alerts:** Sibyl checks GitHub, and every bot DMs its owner once when a newer version is out.
-- **Web UI:** overview, the AI (persona, features, a playground to talk to it), bots, providers, model chains, memories,
+- **Web UI:** overview, the AI (persona, a playground to talk to it), features (each with its own model), bots, providers, model chains, memories,
   live logs, conversation history, and settings.
 
 ## Quick start
@@ -60,7 +60,9 @@ Then open `http://<this machine's LAN address>:8710` (or `http://127.0.0.1:8710`
 2. **Providers:** add one. For local AI, pick *Ollama* and enter where it runs, like `http://192.168.1.50:11434`.
    Press *Models* to check it answers.
 3. **Models:** make a chain, like `local` with `qwen3:8b`, and add fallbacks (say, a Gemini key) under it.
-4. **AI:** name it, write its persona, pick its chain and turn on the features you want. Try it in the **Playground** tab.
+4. **AI:** name it, write its persona and pick its chain. Try it in the **Playground** tab.
+   **Features:** turn on what it can do. Each feature can use its own chain: a stronger model for emails, one that can
+   see for pictures, a bigger one for web answers and dynamic UI.
 5. **Bots:** add one per chat service: platform, token, and **your user ID on that platform** (the owner: it can always
    manage the bot and gets the update DMs), plus when it answers. Then talk to it in chat.
 

@@ -74,6 +74,27 @@ class Brain:
     def chain_for(self, scope):
         return self.store.pref(self.bot.row["id"], scope, "chain") or self.config.get("chain") or ""
 
+    def feature_chain(self, name, fallback):
+        """the chain a feature asked for on the Features page, or `fallback` when it says "same as chat"."""
+        return self.config.get(f"{name}_chain") or fallback
+
+    async def write_email(self, turn, to, subject, body):
+        """the email chain writes the email properly. The chat model's draft is the brief, and what goes out if this fails."""
+        cfg = self.config
+        name = cfg.get("name") or self.bot.row["name"]
+        system = (f"{cfg.get('persona') or ''}\n\n[EMAIL]: you are {name}, writing an email {turn.author_name} asked for in chat. "
+                  "this is an email, not a chat message: ignore any rules about short messages, lowercase or word limits. write a "
+                  f"clear subject and a complete plain-text body, signed as {name}. answer in exactly this shape:\n"
+                  "SUBJECT: the subject\n\nthe body")
+        brief = f"[{turn.author_name}]: {turn.text}\n\n(your quick draft: to {to}, subject: {subject}, body: {body})"
+        text, meta = await self.router.ask(cfg["email_chain"], system, self.history(turn)[-8:] + [{"role": "user", "content": brief}],
+                                           bot_id=self.bot.row["id"], timeout=180)
+        text = (text or "").strip()
+        m = re.match(r"(?is)\s*subject\s*:\s*(.+?)\n(.*)", text)
+        if m and m.group(2).strip():
+            return m.group(1).strip()[:200], m.group(2).strip(), meta
+        return subject, text or body, meta
+
     async def _ui_ask(self, system, messages):
         chain = self.config.get("ui_chain") or self.config.get("chain") or ""
         text, _ = await self.router.ask(chain, system, messages, bot_id=self.bot.row["id"], json=True, temperature=0.4, timeout=120)
@@ -162,6 +183,12 @@ class Brain:
                     notes.append("(only my owner can have me send email)")
                     continue
                 to, subject, body = mail.parse(value)
+                if self.config.get("email_chain"):
+                    try:
+                        subject, body, meta = await self.write_email(turn, to, subject, body)
+                        reply.notes.append(f"email written by {meta.get('model')}")
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("the email chain failed, sending the chat draft: %s", e, extra={"bot": bid})
                 try:
                     await mail.send(settings, to, subject, body)
                     reply.notes.append(f"emailed {to}")
@@ -184,6 +211,8 @@ class Brain:
         system = await self.system_prompt(turn, wants_gif)
         messages = self.history(turn) + [{"role": "user", "content": f"[{turn.author_name}]: {turn.text}", "images": turn.images}]
         chain = self.chain_for(turn.scope)
+        if turn.images and f.get("images"):
+            chain = self.feature_chain("images", chain)
         reply = Reply()
         raw = ""
         for _ in range(MAX_TOOL_ROUNDS + 1):
@@ -192,6 +221,7 @@ class Brain:
             if not lookups:
                 break
             results = await self.run_lookups(turn, lookups[:3], reply)
+            chain = self.feature_chain("web", chain)  # the answer built on the results comes from the web model
             messages = messages + [{"role": "assistant", "content": raw},
                                    {"role": "user", "content": results + "\n\nnow answer the chat, using what you found. no more searches unless you must."}]
         notes = await self.run_actions(turn, raw, reply)

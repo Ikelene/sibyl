@@ -107,7 +107,7 @@ function gate(setup, local) {
 
 // ---- shell ----
 const NAV = [
-  ["", "Overview", "dashboard"], ["ai", "AI", "sparkles"], ["bots", "Bots", "bot"], ["providers", "Providers", "server"], ["chains", "Models", "layers"],
+  ["", "Overview", "dashboard"], ["ai", "AI", "sparkles"], ["features", "Features", "zap"], ["bots", "Bots", "bot"], ["providers", "Providers", "server"], ["chains", "Models", "layers"],
   null, ["memories", "Memories", "brain"], ["logs", "Logs", "scroll"], ["settings", "Settings", "settings"],
 ];
 function shell() {
@@ -144,6 +144,7 @@ async function route() {
   $("#page").innerHTML = "";
   try {
     if (r === "") await pageOverview();
+    else if (r === "features") await pageFeatures();
     else if (r === "ai") await pageAI(parts[1] || "settings");
     else if (r === "bots" && parts[1]) await pageBot(parts[1], parts[2] || "settings");
     else if (r === "bots") await pageBots();
@@ -192,7 +193,7 @@ async function pageOverview() {
     <div class="grid g2" style="margin-top:16px">
       <div class="panel"><header><h2>${icon("cpu")}Models, last 24 hours</h2></header>
         <div class="body flush">${o.usage.length ? `<table><thead><tr><th>Provider / model</th><th>OK</th><th>Failed</th><th>Avg</th></tr></thead><tbody>${o.usage.map((u) => `
-          <tr><td><b>${esc(u.provider)}</b><div class="muted small mono">${esc(u.model)}</div></td><td class="mono">${u.ok}</td>
+          <tr><td><div class="row" style="gap:10px">${logo(u.kind)}<div><b>${esc(u.provider)}</b><div class="muted small mono">${esc(u.model)}</div></div></div></td><td class="mono">${u.ok}</td>
           <td class="mono" style="color:${u.failed ? "var(--bad)" : "inherit"}">${u.failed}</td><td class="mono">${(u.avg_ms / 1000).toFixed(1)}s</td></tr>`).join("")}</tbody></table>`
           : `<div class="empty">${icon("cpu")}No model calls yet.</div>`}</div></div>
       <div class="panel"><header><h2>${icon("alert")}Recent warnings</h2><a href="#/logs" class="small">all logs</a></header>
@@ -276,12 +277,11 @@ function botForm(b, isNew) {
 // ---- the AI: one persona, one set of features, shared by every bot ----
 async function pageAI(tab) {
   const [c, chains] = await Promise.all([api("GET", "/api/ai"), api("GET", "/api/chains")]);
-  topbar(c.name || "AI", "Who the AI is and what it can do. Every bot (Discord, Ember, Fluxer) is this same AI, so change it once here.");
+  topbar(c.name || "AI", "Who the AI is and how it talks. Every bot (Discord, Ember, Fluxer) is this same AI, so change it once here.");
   const tabs = `<div class="tabs">${[["settings", "Settings", "settings"], ["playground", "Playground", "chat"]].map(([k, l, i]) => `<a href="#/ai/${k}" class="${tab === k ? "on" : ""}">${icon(i)}${l}</a>`).join("")}</div>`;
   $("#page").innerHTML = tabs + `<div id="tab"></div>`;
   if (tab === "playground") return aiPlayground(c);
   const chainOpts = [["", "default (the first chain)"], ...chains.map((x) => [x.name, x.name])];
-  const uiChainOpts = [["", "same as the chat chain"], ...chains.map((x) => [x.name, x.name])];
   const plugins = META.plugins;
   const on = new Set(String(c.plugins || "").split(",").map((s) => s.trim()).filter(Boolean));
   $("#tab").innerHTML = `<form id="af" class="stack">
@@ -292,9 +292,8 @@ async function pageAI(tab) {
       <div class="grid g3">${plugins.length ? plugins.map((p) => toggle(p, `plugin.${p}`, on.has(p))).join("") : '<div class="muted small">No plugins installed. See plugins/example.py.</div>'}</div>
     </div></fieldset>
 
-    <fieldset><legend>${icon("layers")}Models</legend><div class="grid g3">
-      ${field("Model chain", "chain", c.chain, { type: "select", options: chainOpts, hint: "Tried in order: when one model or key fails, the next answers. Channels can switch with the model command." })}
-      ${field("Dynamic UI chain (Ember)", "ui_chain", c.ui_chain, { type: "select", options: uiChainOpts, hint: "Writes polls, forms and buttons. A bigger model than the chat one works best." })}
+    <fieldset><legend>${icon("layers")}Chat model</legend><div class="grid g2">
+      ${field("Model chain", "chain", c.chain, { type: "select", options: chainOpts, hint: "Tried in order: when one model or key fails, the next answers. Channels can switch with the model command. Features can use their own on the Features page." })}
       ${field("History length", "history", c.history, { type: "number", min: 0, max: 200, hint: "Messages of the channel it reads before answering." })}
     </div></fieldset>
 
@@ -309,17 +308,6 @@ async function pageAI(tab) {
       </div>
     </div></fieldset>
 
-    <fieldset><legend>${icon("zap")}Features</legend><div class="grid g2">
-      ${toggle("Memories", "features.memories", c.features.memories, "Remembers what people tell it, on every platform. Manage them on the Memories page.")}
-      ${toggle("Memories everywhere", "features.memories_everywhere", c.features.memories_everywhere, "Off: memories are only used in your DMs and servers you own, so strangers can't fish for them.")}
-      ${toggle("GIFs", "features.gifs", c.features.gifs, "Sends reaction GIFs, like the Ember GIF picker: your saved GIFs first, then search. Set the sources in Settings.")}
-      ${field("GIF chance", "features.gif_chance", c.features.gif_chance, { type: "number", step: "0.01", min: 0, max: 1, hint: "How often it adds one on its own. Asked for = always." })}
-      ${toggle("Dynamic UI (Ember)", "features.ui", c.features.ui, "Polls, forms, buttons and cards under its messages. Only on Ember.")}
-      ${toggle("Web search + browsing", "features.web", c.features.web, "Looks things up and reads links. Never reads private network addresses.")}
-      ${toggle("Email", "features.email", c.features.email, "Sends email through the SMTP server in Settings. Owner only, unless you change that there.")}
-      ${toggle("Pictures", "features.images", c.features.images, "Looks at pictures people send (the model has to support it).")}
-    </div></fieldset>
-
     <div class="row end"><button class="primary" type="submit">${icon("check")}Save</button></div>
   </form>`;
   $("#af").onsubmit = async (ev) => {
@@ -327,7 +315,48 @@ async function pageAI(tab) {
     const f = collect(ev.target);
     f.plugins = Object.entries(f.plugin || {}).filter(([, v]) => v).map(([k]) => k).join(",");
     delete f.plugin;
-    try { await api("PUT", "/api/ai", f); toast("saved, every bot uses it from the next message"); route(); } catch (e) { fail(e); }
+    try { await api("PUT", "/api/ai", deepMerge(c, f)); toast("saved, every bot uses it from the next message"); route(); } catch (e) { fail(e); }
+  };
+}
+
+// the AI is saved whole, so a page that edits part of it lays its form over what's there
+function deepMerge(base, over) {
+  const out = structuredClone(base);
+  for (const [k, v] of Object.entries(over)) out[k] = v && typeof v === "object" && !Array.isArray(v) && out[k] && typeof out[k] === "object" ? deepMerge(out[k], v) : v;
+  return out;
+}
+
+// ---- features: what the AI can do, each with the model it uses ----
+async function pageFeatures() {
+  const [c, chains] = await Promise.all([api("GET", "/api/ai"), api("GET", "/api/chains")]);
+  topbar("Features", "What the AI can do, on every bot. A feature can use its own model chain, like a stronger model for writing emails.");
+  const f = c.features;
+  const chainOpts = [["", "same as chat"], ...chains.map((x) => [x.name, x.name])];
+  const model = (name, hint) => field("Model chain", `${name}_chain`, c[`${name}_chain`], { type: "select", options: chainOpts, hint });
+  const card = (ico, title, body) => `<fieldset><legend>${icon(ico)}${title}</legend><div class="stack">${body}</div></fieldset>`;
+  $("#page").innerHTML = `<form id="ff" class="stack"><div class="grid g2">
+    ${card("brain", "Memories", `
+      ${toggle("On", "features.memories", f.memories, "Remembers what people tell it, on every platform. Manage them on the Memories page.")}
+      ${toggle("Everywhere", "features.memories_everywhere", f.memories_everywhere, "Off: memories are only used in your DMs and servers you own, so strangers can't fish for them.")}`)}
+    ${card("image", "GIFs", `
+      ${toggle("On", "features.gifs", f.gifs, "Sends reaction GIFs, like the Ember GIF picker: your saved GIFs first, then search. Set the sources in Settings.")}
+      ${field("Chance", "features.gif_chance", f.gif_chance, { type: "number", step: "0.01", min: 0, max: 1, hint: "How often it adds one on its own. Asked for = always." })}`)}
+    ${card("sparkles", "Dynamic UI (Ember)", `
+      ${toggle("On", "features.ui", f.ui, "Polls, forms, buttons and cards under its messages. Only on Ember.")}
+      ${model("ui", "Writes the polls, forms and buttons. A bigger model than the chat one works best.")}`)}
+    ${card("globe", "Web search + browsing", `
+      ${toggle("On", "features.web", f.web, "Looks things up and reads links. Never reads private network addresses.")}
+      ${model("web", "Answers once the results are in. The chat model still decides when to search.")}`)}
+    ${card("mail", "Email", `
+      ${toggle("On", "features.email", f.email, "Sends email through the SMTP server in Settings. Owner only, unless you change that there.")}
+      ${model("email", "Writes the email properly from the chat model's draft. Same as chat: the draft goes out as it is.")}`)}
+    ${card("eye", "Pictures", `
+      ${toggle("On", "features.images", f.images, "Looks at pictures people send.")}
+      ${model("images", "Answers messages with pictures in them. Pick a model that can see, like qwen3-vl.")}`)}
+    </div><div class="row end"><button class="primary" type="submit">${icon("check")}Save</button></div></form>`;
+  $("#ff").onsubmit = async (ev) => {
+    ev.preventDefault();
+    try { await api("PUT", "/api/ai", deepMerge(c, collect(ev.target))); toast("saved, every bot uses it from the next message"); route(); } catch (e) { fail(e); }
   };
 }
 
@@ -380,7 +409,7 @@ async function pageProviders() {
   const ps = await api("GET", "/api/providers");
   const kinds = META.kinds;
   const card = (p) => `<form class="card" data-id="${p.id || ""}">
-    <div class="head"><div class="ico">${icon(p.kind === "ollama" ? "cpu" : "server")}</div><div style="flex:1">
+    <div class="head"><div class="ico">${logo(p.kind)}</div><div style="flex:1">
       <h3>${esc(p.name || "New provider")}</h3><div class="muted small">${esc((kinds[p.kind] || {}).label || p.kind)}</div></div>
       ${p.id ? (p.enabled ? '<span class="tag good">on</span>' : '<span class="tag">off</span>') : '<span class="tag amber">new</span>'}</div>
     <div class="body stack">
@@ -447,10 +476,12 @@ async function pageChains() {
   const [chains, ps] = await Promise.all([api("GET", "/api/chains"), api("GET", "/api/providers")]);
   if (!ps.length) { $("#page").innerHTML = `<div class="panel"><div class="empty">${icon("server")}Add a provider first.<br><br><a href="#/providers">Providers</a></div></div>`; return; }
   const pOpts = ps.map((p) => [p.id, p.name]);
+  const kindOf = Object.fromEntries(ps.map((p) => [String(p.id), p.kind]));
   const modelCache = {};
   const step = (s, i) => `<div class="item step"><span class="n">${i + 1}</span>
-    <select class="sp">${pOpts.map(([v, l]) => `<option value="${v}" ${String(v) === String(s.provider) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
-    <input class="sm-model" value="${esc(s.model)}" placeholder="model name" list="ml-${esc(String(s.provider || ps[0].id))}">
+    <span class="row" style="gap:8px"><span class="plogo">${logo(kindOf[String(s.provider || ps[0].id)])}</span><select class="sp">${pOpts.map(([v, l]) => `<option value="${v}" ${String(v) === String(s.provider) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></span>
+    <span class="row" style="gap:8px"><select class="sm-pick"><option value="${esc(s.model)}">${esc(s.model || "loading models...")}</option></select>
+    <input class="sm-model" value="${esc(s.model)}" placeholder="model name" hidden></span>
     <span class="row" style="gap:0"><button type="button" class="ghost up" title="up">${icon("arrowUp")}</button><button type="button" class="ghost down" title="down">${icon("arrowDown")}</button><button type="button" class="ghost rm" title="remove">${icon("x")}</button></span></div>`;
   const card = (c) => `<form class="panel" data-id="${c.id || ""}"><header><h2>${icon("layers")}${esc(c.name || "new chain")}</h2>${c === chains[0] ? '<span class="tag amber">default</span>' : ""}</header>
     <div class="body stack">
@@ -461,17 +492,36 @@ async function pageChains() {
     </div>
     <div class="row" style="padding:12px 18px;border-top:1px solid var(--line)"><button class="primary">${icon("check")}Save</button>${c.id ? `<button type="button" class="danger del" style="margin-left:auto">${icon("trash")}</button>` : ""}</div></form>`;
   $("#page").innerHTML = `<div class="stack" id="cl">${chains.map(card).join("")}</div><div id="dl"></div>` + (chains.length ? "" : `<div class="panel" id="noc"><div class="empty">${icon("layers")}No chains yet. Make one: the first chain is every bot's default.</div></div>`);
-  const loadModels = async (pid) => {
-    if (modelCache[pid] !== undefined) return;
-    modelCache[pid] = [];
-    try { modelCache[pid] = await api("GET", `/api/providers/${pid}/models`); } catch { /* typing the name works too */ }
-    $("#dl").insertAdjacentHTML("beforeend", `<datalist id="ml-${pid}">${modelCache[pid].map((m) => `<option value="${esc(m)}">`).join("")}</datalist>`);
+  // every model the provider says it has, in a dropdown. "Other" types a name in, for models it doesn't list.
+  const loadModels = (pid) => {
+    if (!modelCache[pid]) modelCache[pid] = api("GET", `/api/providers/${pid}/models`).catch(() => null);
+    return modelCache[pid];
+  };
+  const OTHER = "__other__";
+  const fillModels = async (it) => {
+    const pid = $(".sp", it).value, pick = $(".sm-pick", it), input = $(".sm-model", it);
+    const current = input.value.trim();
+    pick.disabled = true;
+    const list = await loadModels(pid);
+    if ($(".sp", it).value !== pid) return;  // switched again while this one loaded
+    pick.disabled = false;
+    const names = list || [];
+    const known = !current || names.includes(current);
+    pick.innerHTML = (names.length ? "" : `<option value="">${list ? "this provider lists no models" : "couldn't list models"}</option>`)
+      + names.map((m) => `<option value="${esc(m)}" ${m === current ? "selected" : ""}>${esc(m)}</option>`).join("")
+      + `<option value="${OTHER}" ${known ? "" : "selected"}>other (type a name)</option>`;
+    if (!current && names.length) input.value = names[0];
+    input.hidden = known && names.length > 0;
   };
   const renumber = (form) => $$(".steps .item", form).forEach((it, i) => { $(".n", it).textContent = i + 1; });
   const wireSteps = (form) => $$(".steps .item", form).forEach((it) => {
     const sel = $(".sp", it);
-    sel.onchange = () => { $(".sm-model", it).setAttribute("list", `ml-${sel.value}`); loadModels(sel.value); };
-    $(".sm-model", it).onfocus = () => loadModels(sel.value);
+    const pick = $(".sm-pick", it), input = $(".sm-model", it);
+    sel.onchange = () => { $(".plogo", it).innerHTML = logo(kindOf[sel.value]); input.value = ""; fillModels(it); };
+    pick.onchange = () => {
+      if (pick.value === OTHER) { input.hidden = false; input.value = ""; input.focus(); } else { input.hidden = true; input.value = pick.value; }
+    };
+    fillModels(it);
     $(".rm", it).onclick = () => { it.remove(); renumber(form); };
     $(".up", it).onclick = () => { if (it.previousElementSibling) it.parentNode.insertBefore(it, it.previousElementSibling); renumber(form); };
     $(".down", it).onclick = () => { if (it.nextElementSibling) it.parentNode.insertBefore(it.nextElementSibling, it); renumber(form); };

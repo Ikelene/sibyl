@@ -190,7 +190,7 @@ class FakeBot(BotBase):
     platform = "discord"
 
     def __init__(self, store, router):
-        store.save_ai({"style": {"typing_min": 0, "typing_max": 0}})
+        store.save_ai(merged(store.ai(), {"style": {"typing_min": 0, "typing_max": 0}}))
         row = store.bot(store.save_bot({"name": "Sibyl", "platform": "discord", "token": "t", "owner_id": "42", "config": {}}))
         super().__init__(row, store, router)
         self.sent = []
@@ -207,9 +207,11 @@ class StubRouter:
     def __init__(self, answers):
         self.answers = list(answers)
         self.seen = []
+        self.chains = []
 
     async def ask(self, chain, system, messages, bot_id=None, **opts):
         self.seen.append((system, messages))
+        self.chains.append(chain)
         return self.answers.pop(0), {"provider": "stub", "model": "m", "chain": "main", "tried": 1}
 
 
@@ -224,6 +226,32 @@ class BrainTests(unittest.TestCase):
         self.assertEqual([m["text"] for m in s.memories(None, "user:discord:7")], ["likes tea"])
         hist = s.history(bot.row["id"], "discord:1:2", 10)
         self.assertEqual([h["role"] for h in hist], ["user", "assistant"])
+
+    def test_features_use_their_own_chains(self):
+        from unittest import mock
+        s = temp_store()
+        s.save_ai({"style": {"typing_min": 0, "typing_max": 0}, "features": {"web": True, "email": True, "images": True},
+                   "web_chain": "big", "email_chain": "writer", "images_chain": "eyes"})
+        owner = dict(author_id="42", author_name="nat", guild_id="1", owner_space=True)
+
+        r = StubRouter(["a cat"])
+        bot = FakeBot(s, r)
+        asyncio.run(bot.answer_turn(Turn(bot=bot, scope="discord:1:2", text="what is this", images=["http://x/cat.png"], **owner)))
+        self.assertEqual(r.chains, ["eyes"])
+
+        r = StubRouter(["[search: weather]", "sunny"])
+        bot = FakeBot(s, r)
+        with mock.patch("sibyl_app.brain.web.search", mock.AsyncMock(return_value=[])):
+            asyncio.run(bot.answer_turn(Turn(bot=bot, scope="discord:1:3", text="weather?", **owner)))
+        self.assertEqual(r.chains, ["", "big"])
+
+        r = StubRouter(["sent\n[email: a@b.co | hi | yo]", "SUBJECT: Hello there\n\nDear A,\nthe whole thing.\nJarvis"])
+        bot = FakeBot(s, r)
+        sent = mock.AsyncMock()
+        with mock.patch("sibyl_app.brain.mail.send", sent):
+            asyncio.run(bot.answer_turn(Turn(bot=bot, scope="discord:1:4", text="email a@b.co hi", **owner)))
+        self.assertEqual(r.chains, ["", "writer"])
+        self.assertEqual(sent.call_args.args[1:], ("a@b.co", "Hello there", "Dear A,\nthe whole thing.\nJarvis"))
 
     def test_memories_stay_out_of_strangers_servers(self):
         s = temp_store()
