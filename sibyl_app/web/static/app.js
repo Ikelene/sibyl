@@ -379,6 +379,7 @@ async function pageFeatures() {
   const [c, chains] = await Promise.all([api("GET", "/api/ai"), api("GET", "/api/chains")]);
   topbar("Features", "What the AI can do, on every bot. A feature can use its own model chain, like a stronger model for writing emails.");
   const f = c.features;
+  const a = c.autonomy;
   const chainOpts = [["", "same as chat"], ...chains.map((x) => [x.name, x.name])];
   const model = (name, hint) => field("Model chain", `${name}_chain`, c[`${name}_chain`], { type: "select", options: chainOpts, hint });
   const card = (ico, title, body) => `<fieldset><legend>${icon(ico)}${title}</legend><div class="stack">${body}</div></fieldset>`;
@@ -403,6 +404,24 @@ async function pageFeatures() {
     ${card("server", "Computer", `
       ${toggle("On", "features.computer", f.computer, "Gives it a sandboxed computer, for everyone who talks to it: it writes and runs code, clones repos, hosts what it makes and opens pull requests. Each conversation gets a throwaway container with no way onto your network. Set up Docker, hosting and GitHub under Settings, Computer.")}
       ${model("computer", "Drives the computer once it starts using it. A strong model works best here, like a Claude subscription provider. Same as chat: the chat model does it all.")}`)}
+    ${card("sparkles", "Act on his own", `
+      ${toggle("On", "features.autonomy", f.autonomy, "It chooses for itself: a ping is no longer forced. It can answer its name, a follow-up or anything it finds worth a word, react instead of replying, ignore a message, or speak up after a quiet while. Cheap checks run first, and only likely messages go to the model below.")}
+      ${model("autonomy", "Decides whether to answer, react or stay quiet, on many messages. Pick a cheap, fast model.")}
+      <div class="grid g2">
+        ${field("How chatty (0-100)", "autonomy.chatty", a.chatty, { type: "number", min: 0, max: 100, hint: "Scales how often it takes an interest in things nobody said to it. 0 = only when addressed." })}
+        ${field("Follow-up window (min)", "autonomy.followup_minutes", a.followup_minutes, { type: "number", min: 0, max: 120, hint: "After it speaks, messages in that channel count as follow-ups for this long." })}
+        ${field("Quiet before speaking up, at least (min)", "autonomy.spont_min", a.spont_min, { type: "number", min: 1 })}
+        ${field("Quiet before speaking up, at most (min)", "autonomy.spont_max", a.spont_max, { type: "number", min: 1 })}
+        ${field("Unprompted messages per channel a day", "autonomy.spont_per_day", a.spont_per_day, { type: "number", min: 0, max: 50, hint: "0 = it never starts talking by itself." })}
+        ${field("Pause between its own words (s)", "autonomy.cooldown", a.cooldown, { type: "number", min: 0 })}
+        ${field("Quiet hours start", "autonomy.quiet_start", a.quiet_start, { placeholder: "23:00" })}
+        ${field("Quiet hours end", "autonomy.quiet_end", a.quiet_end, { placeholder: "08:00", hint: "Edmonton time. No unprompted words, no joining in; direct pings still work. Empty: no quiet hours." })}
+        ${field("Only in these channels", "autonomy.allow", a.allow, { placeholder: "channel ids, comma separated", hint: "Empty: any channel it can read." })}
+        ${field("Never in these channels", "autonomy.deny", a.deny, { placeholder: "channel ids, comma separated" })}
+      </div>
+      ${toggle("Always answer the owner", "autonomy.owner_always", a.owner_always, "Its owner's pings and name always get an answer.")}`)}
+    ${card("heart", "Reactions", `
+      ${toggle("On", "features.reactions", f.reactions, "It may put an emoji on a message, instead of or on top of a reply. Needs the Add Reactions permission.")}`)}
     ${card("eye", "Pictures", `
       ${toggle("On", "features.images", f.images, "Looks at pictures people send.")}
       ${model("images", "Answers messages with pictures in them. Pick a model that can see, like qwen3-vl.")}`)}

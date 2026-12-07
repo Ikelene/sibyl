@@ -7,7 +7,7 @@ import random
 import re
 from dataclasses import dataclass, field
 
-from . import computer, plugins, style, tools
+from . import autonomy, computer, plugins, style, tools
 from .tools import email as mail
 from .tools import gifs, ui, web
 
@@ -57,6 +57,7 @@ class Reply:
     messages: list = field(default_factory=list)
     gif: str = ""
     ui: dict = None
+    reactions: list = field(default_factory=list)  # emoji to put on the message it answers
     meta: dict = field(default_factory=dict)
     notes: list = field(default_factory=list)  # what tools did, for the log
 
@@ -226,6 +227,8 @@ class Brain:
                          "you get the results and then answer. use it for news, facts you aren't sure of, and links people send.\n")
         if f.get("email") and mail.configured(settings) and (turn.is_owner or not settings.get("email.owner_only")):
             parts.append("\n[EMAIL]: you can send an email: [email: address | subject | body] on its own line. only when asked to.\n")
+        if f.get("reactions", True):
+            parts.append(autonomy.prompt(self.bot.custom_emojis(turn)))
         if f.get("computer"):
             parts.append(computer_prompt(self.store.settings()))
         if f.get("gifs") and self.gifs.available():
@@ -426,6 +429,10 @@ class Brain:
         ui_tag = next((v for n, v, _, _ in found if n == "ui"), None) if f.get("ui") and self.ui else None
         await steps.say(text)  # show its work: its words first, then the tools it runs under them
         notes = await self.run_actions(turn, raw, reply, steps)
+        if f.get("reactions", True):
+            reply.reactions = [e for e in (autonomy.clean_emoji(v) for n, v, _, _ in found if n == "react") if e]
+            if turn.extra.get("react"):  # the decision model chose "both": its emoji goes on too
+                reply.reactions.insert(0, turn.extra.pop("react"))
 
         # gif + ui tags
         gif_tag = next((v for n, v, _, _ in found if n == "gif"), None)
@@ -441,7 +448,7 @@ class Brain:
             reply.messages = []  # all said already; the UI and GIF still go out from deliver
         else:
             reply.messages = style.messages(text, self.config["style"]) + notes
-        if not reply.messages and not reply.gif and not reply.ui and not steps.spoken:
+        if not reply.messages and not reply.gif and not reply.ui and not steps.spoken and not reply.reactions:
             reply.messages = ["..."]
         plugins.call(self.bot.plugins, "after", turn, reply)
 

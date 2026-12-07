@@ -3,7 +3,7 @@ edmonton]. Tags work with every provider, local models included, where real func
 import re
 
 # one tag: [name: value] (or with () / {} / <>; models mix them up)
-TAG = re.compile(r"[\[({<]\s*(gif|ui|search|browse|email|remember|forget)\s*[:=]\s*([^\])}>\n]{0,1500})[\])}>]", re.I)
+TAG = re.compile(r"[\[({<]\s*(gif|ui|search|browse|email|remember|forget|react)\s*[:=]\s*([^\])}>\n]{0,1500})[\])}>]", re.I)
 
 # computer mode tags. Commands and file contents are full of brackets, quotes and newlines, so these don't use TAG:
 #   [run]                    [write: path]                one line instead:   [run: ls -la]
@@ -18,7 +18,7 @@ FENCE = re.compile(r"\A[ \t]*```[^\n]*\n(.*?)\n?```\s*\Z", re.S)
 
 # what a small model leaves when it gets a tag wrong: a line that is only [something], an unclosed [ui: ..., or the
 # tag word without its brackets ("ui: button - ...")
-LEFTOVER = re.compile(r"^\s*(?:\[[^\]\n]*\]?\s*|[\[({<]?\s*(?:gif|ui|search|browse|email|remember|forget)\s*[:=].*|[\[({<]\s*(?:run|write|read|clone|host|pr)\s*[:=].*)$", re.I)
+LEFTOVER = re.compile(r"^\s*(?:\[[^\]\n]*\]?\s*|[\[({<]?\s*(?:gif|ui|search|browse|email|remember|forget)\s*[:=].*|[\[({<]\s*(?:react|run|write|read|clone|host|pr)\s*[:=].*)$", re.I)
 
 
 def _body(text):

@@ -7,7 +7,8 @@ import asyncio
 import base64
 import contextlib
 import json
-from urllib.parse import urlsplit
+import re
+from urllib.parse import quote, urlsplit
 
 import aiohttp
 
@@ -45,6 +46,7 @@ class Connection:
         self.stopping = False
         self.guilds = {}
         self.log = bot.log
+        self.intents = 0             # Ember has none; Fluxer follows Discord's, so it sets them (fluxer.py)
 
     async def discover(self):
         if self.session is None or self.session.closed:
@@ -120,7 +122,7 @@ class Connection:
             if hello.get("op") != 10:
                 raise RuntimeError(f"unexpected hello: {hello}")
             interval = hello["d"]["heartbeat_interval"] / 1000
-            await ws.send_json({"op": 2, "d": {"token": self.bot.row["token"], "intents": 0,
+            await ws.send_json({"op": 2, "d": {"token": self.bot.row["token"], "intents": self.intents,
                                                "properties": {"os": "linux", "browser": "Sibyl", "device": "Sibyl"}}})
 
             async def beat():
@@ -274,9 +276,10 @@ class GatewayBot(BotBase):
         mentioned = any(str(m.get("id")) == me for m in d.get("mentions") or []) or f"<@{me}>" in text
         ref = d.get("referenced_message") or {}
         replied = str((ref.get("author") or {}).get("id")) == me
-        if not self.should_answer(not d.get("guild_id"), mentioned, replied, self.named(text)):
-            return
         t = self._turn(conn, d, strip_mention(text, me) or "(no words)")
+        decision = await self.gate(t, mentioned, replied, self.named(text))
+        if not decision:
+            return
         t.owner_space = await self._owner_space(conn, t, author)
         if self.ai["features"].get("images"):
             for a in (d.get("attachments") or [])[:3]:
@@ -288,7 +291,7 @@ class GatewayBot(BotBase):
                                 t.images.append((ctype, base64.b64encode(await r.content.read(MAX_IMAGE)).decode()))
                     except Exception as e:  # noqa: BLE001
                         self.log.warning("couldn't read a picture: %s", e)
-        await self.answer_turn(t)
+        await self.answer_turn(t, decision=decision)
 
     async def on_interaction(self, conn, i):
         pass
@@ -299,6 +302,16 @@ class GatewayBot(BotBase):
 
     async def send_text(self, turn, text):
         return await turn.extra["conn"].send(turn.channel_id, text)
+
+    async def add_reaction(self, turn, emoji):
+        """PUT /channels/:c/messages/:m/reactions/:emoji/@me (Ember and Fluxer): the emoji URL-encoded, a custom one as :name: or name:id"""
+        d, conn = turn.extra.get("data") or {}, turn.extra.get("conn")
+        if not conn or not d.get("id"):
+            return False
+        custom = re.fullmatch(r"<a?:(\w+):(\d+)>", emoji)
+        emoji = f"{custom.group(1)}:{custom.group(2)}" if custom else emoji
+        await conn.req("PUT", f"/channels/{turn.channel_id}/messages/{d['id']}/reactions/{quote(emoji, safe='')}/@me")
+        return True
 
     async def edit_text(self, turn, handle, text):
         mid = (handle or {}).get("id")
@@ -317,6 +330,7 @@ class GatewayBot(BotBase):
         await conn.send(ch["id"], text)
 
     async def stop(self):
+        await super().stop()
         for c in self.conns.values():
             c.stopping = True
         for t in list(self.tasks):
