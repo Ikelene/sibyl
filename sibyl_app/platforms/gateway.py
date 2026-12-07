@@ -12,6 +12,7 @@ from urllib.parse import quote, urlsplit
 
 import aiohttp
 
+from .. import emojis, plugins
 from ..brain import strip_mention
 from .base import BotBase, Ctx, NullTyping, turn_for
 
@@ -261,6 +262,8 @@ class GatewayBot(BotBase):
         if d.get("guild_id") and not self.allowed_channel(d.get("channel_id")):
             return
         text = d.get("content") or ""
+        if self.is_owner_author(conn, author) and emojis.TOKEN.search(text):
+            self.learn_emojis(self._turn(conn, d, text), text)
         parsed = self.parse_prefix(text)
         if parsed:
             name, args = parsed
@@ -295,6 +298,40 @@ class GatewayBot(BotBase):
 
     async def on_interaction(self, conn, i):
         pass
+
+    # ---- status-line emojis ----
+    def learn_emojis(self, turn, text):
+        """the owner wrote some of Sibyl's emojis (<:sibyl_search:id>...): remember their ids for this place"""
+        place = self.emoji_place(turn)
+        found = emojis.learn(text)
+        if place and found:
+            ids = dict(self.emoji_ids(place), **found)
+            if ids != self.emoji_ids(place):
+                self.save_emojis(place, ids)
+                self.log.info("learned %d status-line emojis for %s (%d of %d now)", len(found), place, len(ids), len(emojis.names()))
+            self.no_emoji.discard(self._refused_key(place, turn))
+        return found
+
+    async def command(self, ctx, name, args):
+        if name == "emojis" and name not in plugins.commands(self.plugins):
+            await ctx.answer(self.emoji_report(ctx.turn), ephemeral=True)
+            return True
+        return await super().command(ctx, name, args)
+
+    def emoji_report(self, turn):
+        place = self.emoji_place(turn)
+        if not place:
+            return "no status-line emojis here"
+        ids = self.emoji_ids(place)
+        have = " ".join(emojis.fmt(n, ids[n]) for n in emojis.names() if n in ids)
+        missing = [n for n in emojis.names() if n not in ids]
+        out = f"status-line emojis here: {len(ids)} of {len(emojis.names())} {have}".rstrip()
+        if missing:
+            out += "\nmissing: " + ", ".join(f"`{n}`" for n in missing) + "\n" + self.emoji_help()
+        return out
+
+    def emoji_help(self):
+        return ""
 
     def typing(self, turn):
         conn = turn.extra.get("conn")

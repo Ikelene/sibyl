@@ -91,6 +91,13 @@ installed on. Set your **owner username** too: Ember instances give you a differ
 
 **Fluxer:** make a bot on Fluxer and copy its token. Fluxer bots use the prefix (`s!help`), there are no slash commands.
 
+**Status-line emojis** (for "show its work"): each tool's status line starts with its own icon from `assets/emoji`.
+Discord uploads them as application emojis by itself, nothing to set up. Ember bots can't upload emojis: add the PNGs
+from `assets/emoji` to one of your servers (keep the file names as emoji names) and post them all in one message; the bot
+learns their ids from it. Other servers need the bot to have **Use external emojis**, or the lines go out without icons.
+On Fluxer the bot adds them itself in servers you own when it has **Manage Emojis**; in other servers it uses any
+`sibyl_*` emojis a manager added. `emojis` shows which ones it has where it's asked.
+
 ## Commands
 
 Prefix commands work everywhere (default prefix `s!`, set per bot); Discord and Ember also get slash commands.
@@ -104,6 +111,7 @@ Prefix commands work everywhere (default prefix `s!`, set per bot); Discord and 
 | `reset` | forget this channel's conversation |
 | `remember <fact>` / `forget <text>` / `memories` | your memories |
 | `ping` | is it alive |
+| `emojis` | which status-line emojis it has here (Ember and Fluxer, prefix only) |
 
 ## Updating
 

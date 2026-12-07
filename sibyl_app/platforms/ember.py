@@ -158,6 +158,17 @@ class EmberBot(GatewayBot):
             with contextlib.suppress(Exception):
                 await answer(f"something broke: {e}", ephemeral=True)
 
+    # ---- status-line emojis. Ember bots can't add or list emojis, so the owner adds the pictures in assets/emoji to a
+    # server and posts them once; the ids are learned per Ember host. Other servers need "Use external emojis" for them.
+    def emoji_place(self, turn):
+        conn = (getattr(turn, "extra", None) or {}).get("conn")
+        return f"ember:{conn.label}" if conn and not conn.dm_only else ""
+
+    def emoji_help(self):
+        return ("Ember bots can't upload emojis: add the PNGs from Sibyl's assets/emoji folder to a server on this Ember (keep their "
+                "names), then post them all in one message. i pick up the ids from that. other servers need the "
+                "\"Use external emojis\" permission for me to show them.")
+
     async def send_ui(self, turn, text, entry, ctx=None):
         conn = turn.extra["conn"]
         try:
