@@ -318,6 +318,27 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class SettingsSaveTests(unittest.TestCase):
+    def test_settings_page_form_saves(self):
+        from types import SimpleNamespace
+        from sibyl_app.web import server
+        s = temp_store()
+        s.set("email.password", "old secret")
+        form = {"email": {"host": "smtp.x.co", "port": 465, "security": "ssl", "password": server.KEEP, "owner_only": False},
+                "web": {"search_url": "http://searx", "secret": "nope"}, "junk": {"key": 1}}
+
+        class Req:
+            async def json(self):
+                return form
+        asyncio.run(server.App.save_settings(SimpleNamespace(store=s), Req()))
+        got = s.settings()
+        self.assertEqual((got["email.host"], got["email.port"], got["email.security"], got["email.owner_only"]), ("smtp.x.co", 465, "ssl", False))
+        self.assertEqual(got["email.password"], "old secret")  # left as it was = kept
+        self.assertEqual(got["web.search_url"], "http://searx")
+        self.assertNotEqual(got.get("web.secret"), "nope")
+        self.assertNotIn("junk.key", got)
+
+
 class LocalOnlyTests(unittest.TestCase):
     @staticmethod
     def req(remote, host="192.168.1.20:8710", headers=None):

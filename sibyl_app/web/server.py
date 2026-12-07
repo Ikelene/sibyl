@@ -477,7 +477,7 @@ class App:
         return web.json_response(out)
 
     async def save_settings(self, request):
-        body = await request.json()
+        body = flatten(await request.json())  # the page sends {"email": {"host": ...}}; settings are kept as "email.host"
         for k, v in body.items():
             if (k.startswith("web.") and k != "web.search_url") or k == "updates.notified" or k not in self.store.settings():
                 continue
@@ -496,6 +496,18 @@ class App:
 
     async def index(self, request):
         return web.FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+def flatten(d, prefix=""):
+    """{"email": {"host": "x"}} -> {"email.host": "x"}"""
+    out = {}
+    for k, v in (d or {}).items():
+        key = f"{prefix}{k}"
+        if isinstance(v, dict):
+            out.update(flatten(v, key + "."))
+        else:
+            out[key] = v
+    return out
 
 
 class WebBot(BotBase):
