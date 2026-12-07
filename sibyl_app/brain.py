@@ -287,7 +287,7 @@ class Brain:
         reply = Reply()
         raw = ""
         for _ in range(MAX_TOOL_ROUNDS + 1):
-            raw, reply.meta = await self.router.ask(chain, system, messages, bot_id=self.bot.row["id"])
+            raw, reply.meta = await self.router.ask(chain, system, messages, bot_id=self.bot.row["id"], is_owner=turn.is_owner)
             lookups = [t for t in tools.find(raw) if t[0] in ("search", "browse")] if f.get("web") else []
             if not lookups:
                 break

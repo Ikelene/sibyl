@@ -267,3 +267,5 @@ body:has(.unsaved.on) #toasts { bottom: 90px; }
   .list-edit .item.step { grid-template-columns: 26px 1fr; }
   .unsaved { left: 50%; width: calc(100vw - 24px); }
 }
+.sublogo { position: relative; display: inline-grid; place-items: center; }
+.sublogo svg.badge { position: absolute; right: -6px; bottom: -6px; width: 12px; height: 12px; padding: 1px; background: #10261A; color: #fff; stroke-width: 3; }
