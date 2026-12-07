@@ -17,8 +17,10 @@
 
 # Sibyl
 
-Sibyl runs as many chat bots as you want, on Discord, Ember and Fluxer, all at the same time from one process. Each bot
-has its own personality, model, features and owner. Everything is configured in a web UI: no config files to edit.
+Sibyl is one AI that lives on Discord, Ember and Fluxer at the same time, from one process. The AI (its name, persona,
+models, chat style, features and memories) is set once on the **AI** page and shared by every bot. A bot is only the
+integration: the account on one chat service, its owner, and when it answers there. Everything is configured in a web
+UI: no config files to edit.
 
 ## Features
 
@@ -38,8 +40,8 @@ has its own personality, model, features and owner. Everything is configured in 
 - **Plugins:** Python files that add a personality's own habits and commands (how Jarvis runs on Sibyl, see [PORTING-JARVIS.md](PORTING-JARVIS.md)).
 - **Credits:** every bot has a `credits` command: who made Sibyl, the repo, and the git commit and pull date it runs.
 - **Update alerts:** Sibyl checks GitHub, and every bot DMs its owner once when a newer version is out.
-- **Web UI:** overview, bots, providers, model chains, memories, live logs, a playground to talk to a bot, conversation
-  history, and settings.
+- **Web UI:** overview, the AI (persona, features, a playground to talk to it), bots, providers, model chains, memories,
+  live logs, conversation history, and settings.
 
 ## Quick start
 
@@ -58,9 +60,9 @@ Then open `http://<this machine's LAN address>:8710` (or `http://127.0.0.1:8710`
 2. **Providers:** add one. For local AI, pick *Ollama* and enter where it runs, like `http://192.168.1.50:11434`.
    Press *Models* to check it answers.
 3. **Models:** make a chain, like `local` with `qwen3:8b`, and add fallbacks (say, a Gemini key) under it.
-4. **Bots:** add a bot: platform, token, and **your user ID on that platform** (the owner: it can always manage the bot
-   and gets the update DMs). Pick its chain, personality and features.
-5. Try it in the bot's **Playground** tab, then talk to it in chat.
+4. **AI:** name it, write its persona, pick its chain and turn on the features you want. Try it in the **Playground** tab.
+5. **Bots:** add one per chat service: platform, token, and **your user ID on that platform** (the owner: it can always
+   manage the bot and gets the update DMs), plus when it answers. Then talk to it in chat.
 
 Options: `--host`, `--port`, `--data` (or `SIBYL_HOST`, `SIBYL_PORT`, `SIBYL_DATA` in `.env`). Everything Sibyl keeps
 (tokens, API keys, memories, logs) is in `data/sibyl.db`: keep that folder private and back it up.

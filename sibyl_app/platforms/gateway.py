@@ -270,7 +270,7 @@ class GatewayBot(BotBase):
             return
         t = self._turn(conn, d, strip_mention(text, me) or "(no words)")
         t.owner_space = await self._owner_space(conn, t, author)
-        if self.config["features"].get("images"):
+        if self.ai["features"].get("images"):
             for a in (d.get("attachments") or [])[:3]:
                 ctype = (a.get("content_type") or "").split(";")[0]
                 if ctype.startswith("image/") and int(a.get("size") or 0) <= MAX_IMAGE and a.get("url"):

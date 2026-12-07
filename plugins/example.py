@@ -1,4 +1,4 @@
-"""An example plugin. Copy it to plugins/<name>.py, then turn it on for a bot in the web UI (Bot, Personality, Plugins).
+"""An example plugin. Copy it to plugins/<name>.py, then turn it on in the web UI (AI page, Plugins).
 
 Plugins are how a bot with its own big personality runs on Sibyl without Sibyl knowing about it: its lore, slang, running
 jokes, rules about who gets which memories, its own commands. Everything in plugins/ except this file is ignored by git, so

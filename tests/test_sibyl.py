@@ -8,7 +8,7 @@ from sibyl_app import style, tools
 from sibyl_app.brain import Turn
 from sibyl_app.platforms.base import BotBase, Ctx
 from sibyl_app.providers import ProviderError, Router, mask
-from sibyl_app.store import BOT_DEFAULTS, Store, merged
+from sibyl_app.store import AI_DEFAULTS, BOT_DEFAULTS, Store, merged
 from sibyl_app.tools import email as mail
 from sibyl_app.tools import gifs, ui
 from sibyl_app.version import credits_text, is_newer
@@ -85,12 +85,37 @@ class StoreTests(unittest.TestCase):
         s.set("updates.branch", "dev")
         self.assertEqual(s.get("updates.branch"), "dev")
 
-    def test_bot_config_merges_defaults(self):
+    def test_bot_config_merges_defaults_and_drops_ai_keys(self):
         s = temp_store()
-        bid = s.save_bot({"name": "x", "platform": "discord", "token": "t", "owner_id": "1", "config": {"style": {"max_words": 9}}})
+        bid = s.save_bot({"name": "x", "platform": "discord", "token": "t", "owner_id": "1", "config": {"prefix": "j!", "persona": "nope"}})
         cfg = s.bot(bid)["config"]
-        self.assertEqual(cfg["style"]["max_words"], 9)
-        self.assertEqual(cfg["style"]["max_messages"], BOT_DEFAULTS["style"]["max_messages"])
+        self.assertEqual(cfg["prefix"], "j!")
+        self.assertEqual(cfg["reply_mode"], BOT_DEFAULTS["reply_mode"])
+        self.assertNotIn("persona", cfg)
+
+    def test_ai_is_global_and_merges_defaults(self):
+        s = temp_store()
+        s.save_ai({"name": "Jarvis", "style": {"max_words": 9}, "junk": 1})
+        ai = s.ai()
+        self.assertEqual(ai["name"], "Jarvis")
+        self.assertEqual(ai["style"]["max_words"], 9)
+        self.assertEqual(ai["style"]["max_messages"], AI_DEFAULTS["style"]["max_messages"])
+        self.assertNotIn("junk", ai)
+
+    def test_old_bot_persona_moves_into_the_ai(self):
+        import json
+        s = temp_store()
+        bid = s.save_bot({"name": "Jarvis", "platform": "discord", "token": "t", "owner_id": "1", "config": {}})
+        s.db.execute("UPDATE bots SET config=? WHERE id=?", (json.dumps({"persona": "you are jarvis", "prefix": "j!", "features": {"gifs": True}}), bid))
+        s.db.execute("DELETE FROM settings WHERE key='ai'")
+        s.add_memory(bid, "global", "old memory")
+        s.migrate()
+        self.assertEqual(s.ai()["persona"], "you are jarvis")
+        self.assertEqual(s.ai()["name"], "Jarvis")
+        self.assertTrue(s.ai()["features"]["gifs"])
+        raw = json.loads(s.one("SELECT config FROM bots WHERE id=?", (bid,))["config"])
+        self.assertEqual(raw, {"prefix": "j!"})
+        self.assertIsNone(s.memories(None, "global")[0]["bot_id"])
 
     def test_memories_dedupe(self):
         s = temp_store()
@@ -161,8 +186,8 @@ class FakeBot(BotBase):
     platform = "discord"
 
     def __init__(self, store, router):
-        row = store.bot(store.save_bot({"name": "Sibyl", "platform": "discord", "token": "t", "owner_id": "42",
-                                        "config": {"style": {"typing_min": 0, "typing_max": 0}}}))
+        store.save_ai({"style": {"typing_min": 0, "typing_max": 0}})
+        row = store.bot(store.save_bot({"name": "Sibyl", "platform": "discord", "token": "t", "owner_id": "42", "config": {}}))
         super().__init__(row, store, router)
         self.sent = []
 
@@ -192,7 +217,7 @@ class BrainTests(unittest.TestCase):
         turn = Turn(bot=bot, scope="discord:1:2", text="i love tea", author_id="7", author_name="sam", guild_id="1", owner_space=True)
         asyncio.run(bot.answer_turn(turn))
         self.assertEqual(bot.sent, ["oh nice", "i'll keep that in mind"])
-        self.assertEqual([m["text"] for m in s.memories(bot.row["id"], "user:discord:7")], ["likes tea"])
+        self.assertEqual([m["text"] for m in s.memories(None, "user:discord:7")], ["likes tea"])
         hist = s.history(bot.row["id"], "discord:1:2", 10)
         self.assertEqual([h["role"] for h in hist], ["user", "assistant"])
 

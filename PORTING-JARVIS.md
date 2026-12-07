@@ -1,14 +1,14 @@
 # Running Jarvis on Sibyl
 
 Sibyl was built so the Jarvis bots (Discord, Ember, Fluxer) can move onto it. This is the plan for that move. None of
-Jarvis's own personality goes into this repo: it lives in a private plugin, `plugins/jarvis.py` (git ignores everything
-in `plugins/` except the example).
+Jarvis's own personality goes into this repo: it is entered on the running Sibyl's **AI** page (name Jarvis, his persona,
+chat style and features), so it lives in that Sibyl's `data/sibyl.db`, not in git.
 
 ## What Sibyl already covers
 
 | Jarvis today | On Sibyl |
 |---|---|
-| three separate processes (discordbot@jarvis, fluxerbot-jarvis, bonfire-jarvis) | three bots in one Sibyl, same plugin |
+| three separate processes (discordbot@jarvis, fluxerbot-jarvis, bonfire-jarvis) | three bots in one Sibyl, all the same AI |
 | Jarvis Core gateway on .106:8600 picks the model | a chain: Ollama on .106 first, cloud keys as fallback |
 | claude mode per channel | a `claude` chain, switched with `j!model claude` |
 | jarvis_style (1 to 6 words, two messages, lowercase) | Chat style: max 2 messages, 9 words, lowercase |
@@ -19,19 +19,14 @@ in `plugins/` except the example).
 | prefix `j!` | Prefix `j!` |
 | tools off by default | Web / Email features off |
 
-## What goes in the plugin
+## Where Jarvis lives
 
-The parts that are only Jarvis, moved as they are from `jarvis-bots/bonfirebots`:
+The persona text (Jarvis Core's system prompt with the STYLE, twist, disagreeing, Christmas, slang and secret third
+options parts folded into it) goes in the AI page's Persona box. Chat style and features go on the same page. The three
+bots only hold the Jarvis tokens, owners and the `j!` prefix.
 
-- `system(turn)`: the STYLE_LOCK text, the [ADD A TWIST] examples, slang (`jarvis_slang`), the secret third options
-  (`jarvis_third`), names (`jarvis_names`), and the [THIS REPLY] shape (Santa in December, skinning people who disagree).
-- `before(turn)`: `jarvis_style.disagrees()` on the message he's answering, the memory rules / translation note.
-- `after(turn, reply)`: `jarvis_style.jolly()` on `reply.messages` (ho ho ho, "i will skin you alive"), the blocked GIF
-  list (`jarvis_gifs.blocked`: drop `reply.gif` when it matches).
-- `COMMANDS`: `sentence` (`j!sentence`) and any other Jarvis-only commands from `jarvis_commands`.
-
-The persona text (Jarvis Core's system prompt, without its example replies and old GIF list, see `jarvis_style.persona`)
-goes in each bot's Persona box.
+A private plugin (`plugins/jarvis.py`) is still possible for things a prompt can't do, like `j!sentence` or dropping
+blocked GIFs, but it isn't needed to run him.
 
 ## Not on Sibyl yet
 
@@ -45,6 +40,6 @@ goes in each bot's Persona box.
 
 1. Install Sibyl on LXC 220 next to the old bots, data folder in `/opt/sibyl/data`.
 2. Add the Ollama provider (.106) and the claude provider, and the chains `local`, `claude`, and `ui` (qwen3:8b).
-3. Write `plugins/jarvis.py` from the modules above, run it against a scratch copy of the smoke tests.
+3. Fill in the AI page as Jarvis and check him in the Playground.
 4. Add the three bots with the Jarvis tokens, **disabled**. Stop the old Fluxer Jarvis first, enable it on Sibyl, check,
    then Discord, then Ember (Ember last: voice stays on the old one until Sibyl has it).

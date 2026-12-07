@@ -23,7 +23,8 @@ from .. import CREATOR, NAME, REPO_URL, plugins
 from ..brain import Turn
 from ..manager import PLATFORMS
 from ..providers import KINDS, Provider, mask
-from ..store import BOT_DEFAULTS, merged
+from ..platforms.base import BotBase, NullTyping
+from ..store import AI_DEFAULTS, BOT_DEFAULTS, merged
 from ..tools import email as mail
 from ..version import credits_plain, info
 
@@ -238,7 +239,8 @@ class App:
     # ---- overview ----
     async def meta(self, request):
         return web.json_response({"name": NAME, "creator": CREATOR, "repo": REPO_URL, "version": info(), "credits": credits_plain(),
-                                  "kinds": KINDS, "platforms": PLATFORMS, "plugins": plugins.available(), "bot_defaults": BOT_DEFAULTS})
+                                  "kinds": KINDS, "platforms": PLATFORMS, "plugins": plugins.available(), "bot_defaults": BOT_DEFAULTS,
+                                  "ai_defaults": AI_DEFAULTS})
 
     async def overview(self, request):
         bots = [dict(self._bot_out(b), **self.manager.status(b["id"])) for b in self.store.bots()]
@@ -326,17 +328,26 @@ class App:
             return web.json_response({"ok": True})
         return web.json_response(self.store.history(bid, scope, 200))
 
+    # ---- the AI (persona, models, style, features: shared by every bot) ----
+    async def ai(self, request):
+        if request.method == "PUT":
+            body = await request.json()
+            if not str(body.get("name") or "").strip():
+                raise ValueError("give the AI a name")
+            self.store.save_ai(body)
+            log.info("AI settings saved (every bot uses them from their next message)")
+            return web.json_response({"ok": True})
+        return web.json_response(self.store.ai())
+
     async def playground(self, request):
-        """talk to a running bot from the web UI (own conversation, owner rights)"""
-        bid = int(request.match_info["id"])
-        bot = self.manager.bots.get(bid)
-        if not bot:
-            return web.json_response({"error": "start the bot first"}, status=409)
+        """talk to the AI from the web UI: no bot has to be running (own conversation, owner rights)"""
         body = await request.json()
         if body.get("reset"):
-            self.store.clear_history(bid, "web:playground")
+            self.store.clear_history(0, "web:playground")
             return web.json_response({"ok": True})
-        turn = Turn(bot=bot, scope="web:playground", text=str(body.get("text") or "")[:4000], author_id=str(bot.row["owner_id"]),
+        bot = WebBot({"id": 0, "name": self.store.ai()["name"], "platform": "web", "token": "", "owner_id": "web-owner",
+                      "enabled": True, "config": dict(BOT_DEFAULTS)}, self.store, self.router)
+        turn = Turn(bot=bot, scope="web:playground", text=str(body.get("text") or "")[:4000], author_id="web-owner",
                     author_name="owner (web UI)", is_dm=True, owner_space=True)
         try:
             reply = await bot.brain.respond(turn)
@@ -486,6 +497,14 @@ class App:
         return web.FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
 
+class WebBot(BotBase):
+    """the web UI's stand-in for a chat platform, for the playground"""
+    platform = "web"
+
+    def typing(self, turn):
+        return NullTyping()
+
+
 @web.middleware
 async def security_headers(request, handler):
     resp = await handler(request)
@@ -518,7 +537,8 @@ async def serve(store, manager, router, updates, host, port):
     r.add_post("/api/bots/{id}/restart", a.restart_bot)
     r.add_get("/api/bots/{id}/conversations", a.conversations)
     r.add_route("*", "/api/bots/{id}/conversation", a.conversation)
-    r.add_post("/api/bots/{id}/playground", a.playground)
+    r.add_route("*", "/api/ai", a.ai)
+    r.add_post("/api/ai/playground", a.playground)
     r.add_get("/api/providers", a.providers)
     r.add_post("/api/providers", a.create_provider)
     r.add_put("/api/providers/{id}", a.update_provider)

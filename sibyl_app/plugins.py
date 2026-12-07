@@ -5,7 +5,7 @@ on Sibyl without any of that living in Sibyl itself. plugins/ is ignored by git,
 A plugin module can define any of these (all optional):
 
     NAME = "jarvis"                       # shown in the web UI
-    def setup(bot): ...                   # once, when the bot starts (bot.row, bot.config, bot.store, bot.log)
+    def setup(bot): ...                   # once per bot (bot.row, bot.config = integration, bot.ai = the AI, bot.store, bot.log)
     def system(turn) -> str               # extra system prompt for this reply
     def before(turn) -> None              # change turn.text / turn.extra before the model sees it
     def after(turn, reply) -> None        # change reply.messages / reply.gif after the model answered

@@ -61,14 +61,12 @@ DEFAULT_SETTINGS = {
     "history.keep_days": 30,
 }
 
-# the config every bot starts with: the web UI edits these and the platform code reads them
-BOT_DEFAULTS = {
+# the AI itself: one personality, one set of models, features and memories, shared by every bot. Edited on the web UI's AI page.
+AI_DEFAULTS = {
+    "name": "Sibyl",
     "persona": "You are Sibyl, a sharp, friendly AI that hangs out in this chat. You are helpful, a little witty, and you keep it real.",
-    "chain": "",            # chain name; '' = the first chain
-    "prefix": "s!",
-    "reply_mode": "mention",  # mention | all | chance | off
-    "reply_chance": 0.08,
-    "channels": "",           # comma-separated ids it may talk in ('' = everywhere)
+    "chain": "",              # chain name; '' = the first chain
+    "ui_chain": "",           # the chain that writes Ember dynamic UI ('' = the main one)
     "history": 24,
     "style": {
         "enabled": True,
@@ -88,14 +86,22 @@ BOT_DEFAULTS = {
         "email": False,
         "images": True,
     },
-    "ui_chain": "",           # the chain that writes dynamic UI ('' = the bot's own)
     "plugins": "",            # comma-separated plugin names from plugins/
+}
+
+# a bot is only the integration: how the AI plugs into one chat service account
+BOT_DEFAULTS = {
+    "prefix": "s!",
+    "reply_mode": "mention",  # mention | all | chance | off
+    "reply_chance": 0.08,
+    "channels": "",           # comma-separated ids it may talk in ('' = everywhere)
+    "owner_username": "",     # Ember: user ids differ per instance, so the owner is also known by username
+    "notify_updates": True,
     "ember": {"discovery_url": "https://chat.nookara.cc/bot/discovery", "multi_instance": True,
               "dms_discovery_url": "https://nookara.cc/chat/api/discovery"},
     "fluxer": {"discovery_url": "https://fluxer.app/.well-known/fluxer"},
-    "notify_updates": True,
-    "owner_username": "",     # Ember: user ids differ per instance, so the owner is also known by username
 }
+AI_KEYS = set(AI_DEFAULTS) - {"name"}
 
 
 def merged(base, over):
@@ -115,6 +121,27 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
+        self.migrate()
+
+    def migrate(self):
+        """Sibyl 2.0 kept persona, models, style and features per bot. They belong to the AI now: the first bot that has
+        them hands them over (if the AI isn't set up yet), and every bot keeps only its integration settings."""
+        rows = self.q("SELECT id, name, config FROM bots ORDER BY id")
+        old = [(r, json.loads(r["config"])) for r in rows]
+        if any(AI_KEYS & set(cfg) for _, cfg in old):
+            if self.one("SELECT 1 FROM settings WHERE key = 'ai'") is None:
+                first, cfg = next((r, c) for r, c in old if AI_KEYS & set(c))
+                self.set("ai", merged(AI_DEFAULTS, dict({k: v for k, v in cfg.items() if k in AI_KEYS}, name=first["name"])))
+            for r, cfg in old:
+                self.run("UPDATE bots SET config = ? WHERE id = ?", (json.dumps({k: v for k, v in cfg.items() if k not in AI_KEYS}), r["id"]))
+            self.run("UPDATE memories SET bot_id = NULL")  # memories are the AI's, not one bot's
+
+    # ---- the AI ----
+    def ai(self):
+        return merged(AI_DEFAULTS, self.get("ai", {}) or {})
+
+    def save_ai(self, ai):
+        self.set("ai", merged(AI_DEFAULTS, {k: v for k, v in (ai or {}).items() if k in AI_DEFAULTS}))
 
     def q(self, sql, args=()):
         with self.lock:
@@ -198,7 +225,7 @@ class Store:
     @staticmethod
     def _bot(r):
         if r:
-            r["config"] = merged(BOT_DEFAULTS, json.loads(r["config"]))
+            r["config"] = merged(BOT_DEFAULTS, {k: v for k, v in json.loads(r["config"]).items() if k not in AI_KEYS})
             r["enabled"] = bool(r["enabled"])
         return r
 
@@ -210,7 +237,7 @@ class Store:
 
     def save_bot(self, b):
         args = (b["name"], b["platform"], b.get("token", ""), str(b.get("owner_id", "")), int(b.get("enabled", True)),
-                json.dumps(b.get("config", {})))
+                json.dumps({k: v for k, v in (b.get("config") or {}).items() if k not in AI_KEYS}))
         if b.get("id"):
             self.run("UPDATE bots SET name=?, platform=?, token=?, owner_id=?, enabled=?, config=? WHERE id=?", args + (b["id"],))
             return b["id"]

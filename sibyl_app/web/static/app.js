@@ -107,7 +107,7 @@ function gate(setup, local) {
 
 // ---- shell ----
 const NAV = [
-  ["", "Overview", "dashboard"], ["bots", "Bots", "bot"], ["providers", "Providers", "server"], ["chains", "Models", "layers"],
+  ["", "Overview", "dashboard"], ["ai", "AI", "sparkles"], ["bots", "Bots", "bot"], ["providers", "Providers", "server"], ["chains", "Models", "layers"],
   null, ["memories", "Memories", "brain"], ["logs", "Logs", "scroll"], ["settings", "Settings", "settings"],
 ];
 function shell() {
@@ -144,6 +144,7 @@ async function route() {
   $("#page").innerHTML = "";
   try {
     if (r === "") await pageOverview();
+    else if (r === "ai") await pageAI(parts[1] || "settings");
     else if (r === "bots" && parts[1]) await pageBot(parts[1], parts[2] || "settings");
     else if (r === "bots") await pageBots();
     else if (r === "providers") await pageProviders();
@@ -202,43 +203,37 @@ async function pageOverview() {
 
 // ---- bots ----
 async function pageBots() {
-  topbar("Bots", "Every bot runs at the same time. Discord, Ember and Fluxer, as many as you like.", `<button class="primary" data-href="#/bots/new">${icon("plus")}Add bot</button>`);
+  topbar("Bots", "Where the AI lives: one account per chat service, all running at once. Who it is and what it can do is on the AI page.", `<button class="primary" data-href="#/bots/new">${icon("plus")}Add bot</button>`);
   const bots = await api("GET", "/api/bots");
-  $("#page").innerHTML = bots.length ? `<div class="panel"><table><thead><tr><th></th><th>Name</th><th>Platform</th><th>Model chain</th><th>Owner</th><th>Features</th></tr></thead><tbody>
+  $("#page").innerHTML = bots.length ? `<div class="panel"><table><thead><tr><th></th><th>Name</th><th>Platform</th><th>Owner</th><th>Answers</th><th>Prefix</th></tr></thead><tbody>
     ${bots.map((b) => {
-      const f = b.config.features;
-      const feats = [["memories", "brain"], ["gifs", "image"], ["ui", "sparkles"], ["web", "globe"], ["email", "mail"]].filter(([k]) => f[k]).map(([k, i]) => `<span title="${k}">${icon(i)}</span>`).join(" ");
+      const modes = { mention: "when mentioned", all: "every message", chance: "mentions + sometimes", off: "commands only" };
       return `<tr class="click" data-href="#/bots/${b.id}"><td style="width:24px">${statusDot(b.status)}</td>
         <td><b>${esc(b.name)}</b><div class="muted small">${b.enabled ? (b.status === "online" ? `online as ${esc(b.user)}` : esc(b.error || b.status)) : "disabled"}</div></td>
-        <td>${platformTag(b.platform)}</td><td class="mono">${esc(b.config.chain || "default")}</td><td class="mono small">${esc(b.owner_id)}</td><td class="row" style="color:var(--bone-2)">${feats || '<span class="muted">chat only</span>'}</td></tr>`;
+        <td>${platformTag(b.platform)}</td><td class="mono small">${esc(b.owner_id)}</td><td class="small">${esc(modes[b.config.reply_mode] || b.config.reply_mode)}</td><td class="mono">${esc(b.config.prefix)}</td></tr>`;
     }).join("")}</tbody></table></div>`
     : `<div class="panel"><div class="empty">${icon("bot")}No bots yet.<br><br><button class="primary" data-href="#/bots/new">${icon("plus")}Add your first bot</button></div></div>`;
 }
 
 async function pageBot(id, tab) {
   const isNew = id === "new";
-  const [chains, bots] = await Promise.all([api("GET", "/api/chains"), isNew ? [] : api("GET", "/api/bots")]);
+  const bots = isNew ? [] : await api("GET", "/api/bots");
   const b = isNew ? { name: "", platform: "discord", token: "", owner_id: "", enabled: true, config: structuredClone(META.bot_defaults) } : bots.find((x) => String(x.id) === id);
   if (!b) throw new Error("that bot doesn't exist");
-  topbar(isNew ? "Add a bot" : b.name, isNew ? "Connect a bot account and decide how it talks." : `${platformTag(b.platform)} &nbsp; ${statusDot(b.status)} ${esc(b.status === "online" ? `online as ${b.user}` : b.error || b.status)}`,
+  topbar(isNew ? "Add a bot" : b.name, isNew ? "Connect the AI to a chat service." : `${platformTag(b.platform)} &nbsp; ${statusDot(b.status)} ${esc(b.status === "online" ? `online as ${b.user}` : b.error || b.status)}`,
     isNew ? "" : `<button id="restart">${icon("refresh")}Restart</button>`);
-  const tabs = isNew ? "" : `<div class="tabs">${[["settings", "Settings", "settings"], ["playground", "Playground", "chat"], ["conversations", "Conversations", "users"]].map(([k, l, i]) => `<a href="#/bots/${id}/${k}" class="${tab === k ? "on" : ""}">${icon(i)}${l}</a>`).join("")}</div>`;
+  const tabs = isNew ? "" : `<div class="tabs">${[["settings", "Settings", "settings"], ["conversations", "Conversations", "users"]].map(([k, l, i]) => `<a href="#/bots/${id}/${k}" class="${tab === k ? "on" : ""}">${icon(i)}${l}</a>`).join("")}</div>`;
   $("#page").innerHTML = tabs + `<div id="tab"></div>`;
   if (!isNew) $("#restart").onclick = async () => { await api("POST", `/api/bots/${id}/restart`); toast("restarting"); setTimeout(route, 1500); };
-  if (tab === "playground") return botPlayground(b);
   if (tab === "conversations") return botConversations(b);
-  botForm(b, chains, isNew);
+  botForm(b, isNew);
 }
 
-function botForm(b, chains, isNew) {
+function botForm(b, isNew) {
   const c = b.config;
-  const chainOpts = [["", "default (the first chain)"], ...chains.map((x) => [x.name, x.name])];
-  const uiChainOpts = [["", "same as the bot's chain"], ...chains.map((x) => [x.name, x.name])];
-  const plugins = META.plugins;
-  const on = new Set(String(c.plugins || "").split(",").map((s) => s.trim()).filter(Boolean));
   $("#tab").innerHTML = `<form id="bf" class="stack">
     <fieldset><legend>${icon("bot")}Account</legend><div class="grid g2">
-      ${field("Name", "name", b.name, { required: true, hint: "Also what people can call it by. Shown in credits." })}
+      ${field("Name", "name", b.name, { required: true, hint: "A label for this account. People call it by the AI's name, or this one." })}
       ${field("Platform", "platform", b.platform, { type: "select", options: [["discord", "Discord"], ["ember", "Ember"], ["fluxer", "Fluxer"]] })}
       ${field("Bot token", "token", b.token, { type: "password", secret: true, required: isNew, hint: isNew ? "From the platform's developer settings." : "Leave as it is to keep the saved token." })}
       ${field("Owner ID", "owner_id", b.owner_id, { required: true, hint: "Your user ID on this platform. Your bot DMs you when a newer Sibyl is out, and you can always manage it." })}
@@ -246,45 +241,11 @@ function botForm(b, chains, isNew) {
       <div class="stack">${toggle("Running", "enabled", b.enabled, "Off: the bot stays signed out.")}${toggle("Tell me about updates", "config.notify_updates", c.notify_updates, "DM the owner once per new Sibyl version.")}</div>
     </div></fieldset>
 
-    <fieldset><legend>${icon("sparkles")}Personality</legend><div class="stack">
-      ${field("Persona (system prompt)", "config.persona", c.persona, { type: "textarea", rows: 7, hint: "Who the bot is and how it talks. Memories, tools and chat style get added after this." })}
-      <label class="f"><span>Plugins</span><small>Python files in the plugins/ folder that add a personality's own habits, lore and commands (how Jarvis runs on Sibyl).</small></label>
-      <div class="grid g3">${plugins.length ? plugins.map((p) => toggle(p, `plugin.${p}`, on.has(p))).join("") : '<div class="muted small">No plugins installed. See plugins/example.py.</div>'}</div>
-    </div></fieldset>
-
-    <fieldset><legend>${icon("layers")}Models</legend><div class="grid g2">
-      ${field("Model chain", "config.chain", c.chain, { type: "select", options: chainOpts, hint: "Tried in order: when one model or key fails, the next answers. Channels can switch with the model command." })}
-      ${field("Dynamic UI chain (Ember)", "config.ui_chain", c.ui_chain, { type: "select", options: uiChainOpts, hint: "Writes polls, forms and buttons. A bigger model than the chat one works best." })}
-    </div></fieldset>
-
     <fieldset><legend>${icon("chat")}When it answers</legend><div class="grid g3">
       ${field("Reply mode", "config.reply_mode", c.reply_mode, { type: "select", options: [["mention", "When mentioned, replied to or named"], ["all", "Every message"], ["chance", "Mentions + sometimes on its own"], ["off", "Commands only"]] })}
       ${field("Chance to join in", "config.reply_chance", c.reply_chance, { type: "number", step: "0.01", min: 0, max: 1, hint: "For the 'sometimes' mode. 0.08 = 8% of messages." })}
       ${field("Command prefix", "config.prefix", c.prefix, { hint: "s!help, s!credits... Discord and Ember also get slash commands." })}
       ${field("Only in channels", "config.channels", c.channels, { placeholder: "everywhere", hint: "Channel IDs, comma separated. Empty: everywhere. DMs always work." })}
-      ${field("History length", "config.history", c.history, { type: "number", min: 0, max: 200, hint: "Messages of the channel it reads before answering." })}
-    </div></fieldset>
-
-    <fieldset><legend>${icon("send")}Chat style</legend><div class="stack">
-      ${toggle("Text like a person", "config.style.enabled", c.style.enabled, "Several short messages with typing in between, instead of one block. Code and long answers stay in one piece.")}
-      <div class="grid g3">
-        ${field("Messages per reply, at most", "config.style.max_messages", c.style.max_messages, { type: "number", min: 1, max: 10 })}
-        ${field("Words per message, at most", "config.style.max_words", c.style.max_words, { type: "number", min: 0, max: 200, hint: "0 = no cap. Jarvis uses 9." })}
-        <div>${toggle("lowercase", "config.style.lowercase", c.style.lowercase)}</div>
-        ${field("Typing pause, shortest (s)", "config.style.typing_min", c.style.typing_min, { type: "number", step: "0.1", min: 0 })}
-        ${field("Typing pause, longest (s)", "config.style.typing_max", c.style.typing_max, { type: "number", step: "0.1", min: 0 })}
-      </div>
-    </div></fieldset>
-
-    <fieldset><legend>${icon("zap")}Features</legend><div class="grid g2">
-      ${toggle("Memories", "config.features.memories", c.features.memories, "Remembers what people tell it. Manage them on the Memories page.")}
-      ${toggle("Memories everywhere", "config.features.memories_everywhere", c.features.memories_everywhere, "Off: memories are only used in your DMs and servers you own, so strangers can't fish for them.")}
-      ${toggle("GIFs", "config.features.gifs", c.features.gifs, "Sends reaction GIFs, like the Ember GIF picker: your saved GIFs first, then search. Set the sources in Settings.")}
-      ${field("GIF chance", "config.features.gif_chance", c.features.gif_chance, { type: "number", step: "0.01", min: 0, max: 1, hint: "How often it adds one on its own. Asked for = always." })}
-      ${toggle("Dynamic UI (Ember)", "config.features.ui", c.features.ui, "Polls, forms, buttons and cards under its messages. Only on Ember.")}
-      ${toggle("Web search + browsing", "config.features.web", c.features.web, "Looks things up and reads links. Never reads private network addresses.")}
-      ${toggle("Email", "config.features.email", c.features.email, "Sends email through the SMTP server in Settings. Owner only, unless you change that there.")}
-      ${toggle("Pictures", "config.features.images", c.features.images, "Looks at pictures people send (the model has to support it).")}
     </div></fieldset>
 
     <fieldset><legend>${icon("globe")}Platform</legend><div class="grid g2">
@@ -300,9 +261,6 @@ function botForm(b, chains, isNew) {
   $("#bf").onsubmit = async (ev) => {
     ev.preventDefault();
     const f = collect(ev.target);
-    const plug = Object.entries(f.plugin || {}).filter(([, v]) => v).map(([k]) => k).join(",");
-    delete f.plugin;
-    f.config.plugins = plug;
     if (!isNew && f.token === b.token) f.token = KEEP;
     try {
       if (isNew) { const r = await api("POST", "/api/bots", f); toast("bot added, connecting"); location.hash = `#/bots/${r.id}`; }
@@ -310,18 +268,76 @@ function botForm(b, chains, isNew) {
     } catch (e) { fail(e); }
   };
   if (!isNew) $("#del").onclick = async () => {
-    if (!confirm(`Delete ${b.name}? Its conversations and memories go too. This can't be undone.`)) return;
+    if (!confirm(`Delete ${b.name}? Its conversations go too. This can't be undone.`)) return;
     await api("DELETE", `/api/bots/${b.id}`); toast("deleted"); location.hash = "#/bots";
   };
 }
 
-function botPlayground(b) {
-  $("#tab").innerHTML = `<div class="panel"><header><h2>${icon("chat")}Talk to ${esc(b.name)}</h2><button class="sm" id="pgreset">${icon("refresh")}New conversation</button></header>
+// ---- the AI: one persona, one set of features, shared by every bot ----
+async function pageAI(tab) {
+  const [c, chains] = await Promise.all([api("GET", "/api/ai"), api("GET", "/api/chains")]);
+  topbar(c.name || "AI", "Who the AI is and what it can do. Every bot (Discord, Ember, Fluxer) is this same AI, so change it once here.");
+  const tabs = `<div class="tabs">${[["settings", "Settings", "settings"], ["playground", "Playground", "chat"]].map(([k, l, i]) => `<a href="#/ai/${k}" class="${tab === k ? "on" : ""}">${icon(i)}${l}</a>`).join("")}</div>`;
+  $("#page").innerHTML = tabs + `<div id="tab"></div>`;
+  if (tab === "playground") return aiPlayground(c);
+  const chainOpts = [["", "default (the first chain)"], ...chains.map((x) => [x.name, x.name])];
+  const uiChainOpts = [["", "same as the chat chain"], ...chains.map((x) => [x.name, x.name])];
+  const plugins = META.plugins;
+  const on = new Set(String(c.plugins || "").split(",").map((s) => s.trim()).filter(Boolean));
+  $("#tab").innerHTML = `<form id="af" class="stack">
+    <fieldset><legend>${icon("sparkles")}Personality</legend><div class="stack">
+      ${field("Name", "name", c.name, { required: true, hint: "What it's called on every platform. People can say it to get an answer. Shown in credits." })}
+      ${field("Persona (system prompt)", "persona", c.persona, { type: "textarea", rows: 12, hint: "Who it is and how it talks. Memories, tools and chat style get added after this." })}
+      <label class="f"><span>Plugins</span><small>Python files in the plugins/ folder that add their own habits, lore and commands.</small></label>
+      <div class="grid g3">${plugins.length ? plugins.map((p) => toggle(p, `plugin.${p}`, on.has(p))).join("") : '<div class="muted small">No plugins installed. See plugins/example.py.</div>'}</div>
+    </div></fieldset>
+
+    <fieldset><legend>${icon("layers")}Models</legend><div class="grid g3">
+      ${field("Model chain", "chain", c.chain, { type: "select", options: chainOpts, hint: "Tried in order: when one model or key fails, the next answers. Channels can switch with the model command." })}
+      ${field("Dynamic UI chain (Ember)", "ui_chain", c.ui_chain, { type: "select", options: uiChainOpts, hint: "Writes polls, forms and buttons. A bigger model than the chat one works best." })}
+      ${field("History length", "history", c.history, { type: "number", min: 0, max: 200, hint: "Messages of the channel it reads before answering." })}
+    </div></fieldset>
+
+    <fieldset><legend>${icon("send")}Chat style</legend><div class="stack">
+      ${toggle("Text like a person", "style.enabled", c.style.enabled, "Several short messages with typing in between, instead of one block. Code and long answers stay in one piece.")}
+      <div class="grid g3">
+        ${field("Messages per reply, at most", "style.max_messages", c.style.max_messages, { type: "number", min: 1, max: 10 })}
+        ${field("Words per message, at most", "style.max_words", c.style.max_words, { type: "number", min: 0, max: 200, hint: "0 = no cap. Jarvis uses 9." })}
+        <div>${toggle("lowercase", "style.lowercase", c.style.lowercase)}</div>
+        ${field("Typing pause, shortest (s)", "style.typing_min", c.style.typing_min, { type: "number", step: "0.1", min: 0 })}
+        ${field("Typing pause, longest (s)", "style.typing_max", c.style.typing_max, { type: "number", step: "0.1", min: 0 })}
+      </div>
+    </div></fieldset>
+
+    <fieldset><legend>${icon("zap")}Features</legend><div class="grid g2">
+      ${toggle("Memories", "features.memories", c.features.memories, "Remembers what people tell it, on every platform. Manage them on the Memories page.")}
+      ${toggle("Memories everywhere", "features.memories_everywhere", c.features.memories_everywhere, "Off: memories are only used in your DMs and servers you own, so strangers can't fish for them.")}
+      ${toggle("GIFs", "features.gifs", c.features.gifs, "Sends reaction GIFs, like the Ember GIF picker: your saved GIFs first, then search. Set the sources in Settings.")}
+      ${field("GIF chance", "features.gif_chance", c.features.gif_chance, { type: "number", step: "0.01", min: 0, max: 1, hint: "How often it adds one on its own. Asked for = always." })}
+      ${toggle("Dynamic UI (Ember)", "features.ui", c.features.ui, "Polls, forms, buttons and cards under its messages. Only on Ember.")}
+      ${toggle("Web search + browsing", "features.web", c.features.web, "Looks things up and reads links. Never reads private network addresses.")}
+      ${toggle("Email", "features.email", c.features.email, "Sends email through the SMTP server in Settings. Owner only, unless you change that there.")}
+      ${toggle("Pictures", "features.images", c.features.images, "Looks at pictures people send (the model has to support it).")}
+    </div></fieldset>
+
+    <div class="row end"><button class="primary" type="submit">${icon("check")}Save</button></div>
+  </form>`;
+  $("#af").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = collect(ev.target);
+    f.plugins = Object.entries(f.plugin || {}).filter(([, v]) => v).map(([k]) => k).join(",");
+    delete f.plugin;
+    try { await api("PUT", "/api/ai", f); toast("saved, every bot uses it from the next message"); route(); } catch (e) { fail(e); }
+  };
+}
+
+function aiPlayground(c) {
+  $("#tab").innerHTML = `<div class="panel"><header><h2>${icon("chat")}Talk to ${esc(c.name)}</h2><button class="sm" id="pgreset">${icon("refresh")}New conversation</button></header>
     <div class="chat" id="pgchat"><div class="meta">You are the owner here. Tools, memories and the model chain work like in a real chat.</div></div>
     <form id="pgf" class="row" style="padding:14px 18px;border-top:1px solid var(--line)"><input name="text" placeholder="say something..." autocomplete="off" style="flex:1"><button class="primary">${icon("send")}Send</button></form></div>`;
   const chat = $("#pgchat");
   const add = (html, cls) => { const d = document.createElement("div"); d.className = cls; d.innerHTML = html; chat.appendChild(d); chat.scrollTop = chat.scrollHeight; return d; };
-  $("#pgreset").onclick = async () => { await api("POST", `/api/bots/${b.id}/playground`, { reset: true }); chat.innerHTML = ""; toast("fresh start"); };
+  $("#pgreset").onclick = async () => { await api("POST", "/api/ai/playground", { reset: true }); chat.innerHTML = ""; toast("fresh start"); };
   $("#pgf").onsubmit = async (ev) => {
     ev.preventDefault();
     const text = ev.target.text.value.trim();
@@ -330,7 +346,7 @@ function botPlayground(b) {
     add(esc(text), "bubble me");
     const wait = add("...", "bubble bot");
     try {
-      const r = await api("POST", `/api/bots/${b.id}/playground`, { text });
+      const r = await api("POST", "/api/ai/playground", { text });
       wait.remove();
       r.messages.forEach((m) => add(esc(m), "bubble bot"));
       if (r.gif) add(`<img src="${esc(r.gif)}" alt="gif">`, "bubble bot");
@@ -478,28 +494,24 @@ async function pageChains() {
 
 // ---- memories ----
 async function pageMemories() {
-  topbar("Memories", "What your bots remember. People add them by telling the bot things, or with the remember command.");
-  const bots = await api("GET", "/api/bots");
-  const botName = Object.fromEntries(bots.map((b) => [b.id, b.name]));
+  topbar("Memories", "What the AI remembers, shared by every bot. People add them by telling it things, or with the remember command.");
   $("#page").innerHTML = `
     <div class="panel" style="margin-bottom:16px"><header><h2>${icon("plus")}Add a memory</h2></header>
-      <form class="body grid" id="mf" style="grid-template-columns:200px 240px 1fr auto;align-items:end">
-        ${field("Bot", "bot_id", "", { type: "select", options: [["", "all bots"], ...bots.map((b) => [b.id, b.name])] })}
+      <form class="body grid" id="mf" style="grid-template-columns:240px 1fr auto;align-items:end">
         ${field("About", "scope", "global", { hint: "global, server:&lt;platform&gt;:&lt;id&gt;, or user:&lt;platform&gt;:&lt;id&gt;" })}
         ${field("Memory", "text", "", { placeholder: "the server's movie night is on fridays" })}
         <button class="primary">${icon("plus")}Add</button></form></div>
     <div class="panel"><header><div class="row" style="flex:1">
-      <select id="mbot" style="width:200px"><option value="">every bot</option>${bots.map((b) => `<option value="${b.id}">${esc(b.name)}</option>`).join("")}</select>
       <input id="mq" placeholder="search memories" style="max-width:320px"></div><span class="muted small" id="mcount"></span></header>
       <div class="body flush" id="ml"></div></div>`;
   const load = async () => {
-    const q = new URLSearchParams({ q: $("#mq").value, bot: $("#mbot").value });
+    const q = new URLSearchParams({ q: $("#mq").value });
     const rows = await api("GET", `/api/memories?${q}`);
     $("#mcount").textContent = `${rows.length} shown`;
-    $("#ml").innerHTML = rows.length ? `<table><thead><tr><th>Memory</th><th>About</th><th>Bot</th><th>Updated</th><th></th></tr></thead><tbody>${rows.map((m) => `
+    $("#ml").innerHTML = rows.length ? `<table><thead><tr><th>Memory</th><th>About</th><th>Updated</th><th></th></tr></thead><tbody>${rows.map((m) => `
       <tr data-id="${m.id}"><td style="width:50%"><div class="mt">${esc(m.text)}</div></td>
       <td class="mono small">${esc(m.scope)}${m.subject ? `<div class="muted">${esc(m.subject)}</div>` : ""}</td>
-      <td class="small">${esc(m.bot_id ? botName[m.bot_id] || "deleted" : "all")}</td><td class="small muted">${ago(m.updated)}<div>${esc(m.source)}</div></td>
+<td class="small muted">${ago(m.updated)}<div>${esc(m.source)}</div></td>
       <td style="white-space:nowrap;text-align:right"><button class="ghost ed" title="edit">${icon("pencil")}</button><button class="ghost rm" title="delete">${icon("trash")}</button></td></tr>`).join("")}</tbody></table>`
       : `<div class="empty">${icon("brain")}Nothing remembered yet.</div>`;
     $$("#ml tr[data-id]").forEach((tr) => {
@@ -515,7 +527,6 @@ async function pageMemories() {
   };
   let deb;
   $("#mq").oninput = () => { clearTimeout(deb); deb = setTimeout(load, 250); };
-  $("#mbot").onchange = load;
   $("#mf").onsubmit = async (ev) => { ev.preventDefault(); try { await api("POST", "/api/memories", collect(ev.target)); ev.target.text.value = ""; toast("remembered"); load(); } catch (e) { fail(e); } };
   load();
 }

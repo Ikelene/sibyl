@@ -41,14 +41,26 @@ class BotBase:
         self.store = store
         self.router = router
         self.log = logging.LoggerAdapter(logging.getLogger(f"sibyl.{self.platform}"), {"bot": row["id"]})
-        self.plugins = plugins.for_bot(self.config)
+        self._plugins = (None, [])
         self.brain = Brain(self)
         self.status = "starting"
         self.error = ""
         self.user_id = ""
         self.user_name = ""
         self.locks = {}
-        plugins.call(self.plugins, "setup", self)
+
+    @property
+    def ai(self):
+        """the AI this bot is an integration of (global, read fresh so web UI changes count at once)"""
+        return self.store.ai()
+
+    @property
+    def plugins(self):
+        names = self.ai.get("plugins") or ""
+        if self._plugins[0] != names:
+            self._plugins = (names, plugins.for_bot({"plugins": names}))
+            plugins.call(self._plugins[1], "setup", self)
+        return self._plugins[1]
 
     # ---- when to answer ----
     def allowed_channel(self, channel_id):
@@ -66,8 +78,8 @@ class BotBase:
         return mode == "chance" and random.random() < float(self.config.get("reply_chance") or 0)
 
     def named(self, text):
-        name = self.row["name"].lower().strip()
-        return bool(name) and len(name) > 2 and name in str(text or "").lower().split()
+        words = str(text or "").lower().replace(",", " ").replace("?", " ").replace("!", " ").split()
+        return any(len(n) > 2 and n in words for n in {str(self.ai.get("name") or "").lower().strip(), self.row["name"].lower().strip()})
 
     # ---- commands ----
     def parse_prefix(self, text):
@@ -94,12 +106,12 @@ class BotBase:
             return True
         if name == "help":
             p = self.config.get("prefix") or ""
-            lines = [f"**{self.row['name']}**, an AI on Sibyl. talk to me by mentioning me, replying to me, or in DMs."]
+            lines = [f"**{self.ai.get('name') or self.row['name']}**, an AI on Sibyl. talk to me by mentioning me, replying to me, or in DMs."]
             lines += [f"`{p}{n}` {d}" for n, d in COMMANDS.items()]
             lines += [f"`{p}{n}`" for n in extra]
             await ctx.answer("\n".join(lines), ephemeral=True)
         elif name == "credits":
-            await ctx.answer(credits_text(self.row["name"]))
+            await ctx.answer(credits_text(self.ai.get("name") or self.row["name"]))
         elif name == "ping":
             await ctx.answer("pong")
         elif name == "ask":
@@ -134,7 +146,7 @@ class BotBase:
             if not args:
                 await ctx.answer("remember what?", ephemeral=True)
             else:
-                self.store.add_memory(bid, user_scope(t), args[:500], subject=t.author_name, source="command")
+                self.store.add_memory(None, user_scope(t), args[:500], subject=t.author_name, source="command")
                 await ctx.answer("got it, i'll remember that", ephemeral=True)
         elif name == "forget":
             gone = self.store.memories(bid, user_scope(t), search=args[:100], limit=5) if args else []
@@ -170,7 +182,7 @@ class BotBase:
             await self.deliver(turn, reply, ctx)
 
     async def deliver(self, turn, reply, ctx=None):
-        st = self.config["style"]
+        st = self.ai["style"]
         msgs = list(reply.messages)
         first = True
         if reply.ui:

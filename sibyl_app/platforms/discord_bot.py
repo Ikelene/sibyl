@@ -78,7 +78,7 @@ class DiscordBot(BotBase):
         if not self.should_answer(message.guild is None, mentioned, replied, self.named(text)):
             return
         turn = self._turn(message, strip_mention(text, me.id) or "(no words)")
-        if self.config["features"].get("images"):
+        if self.ai["features"].get("images"):
             for a in message.attachments[:3]:
                 if (a.content_type or "").startswith("image/") and a.size <= MAX_IMAGE:
                     try:
