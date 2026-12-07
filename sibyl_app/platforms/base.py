@@ -1,0 +1,228 @@
+"""What every platform shares: when to answer, the commands (credits, model, memory, reset...), and sending a reply as several
+messages with typing in between. A platform subclass only has to connect and implement the small I/O methods at the bottom."""
+import asyncio
+import logging
+import random
+
+from .. import plugins, style
+from ..brain import Brain, Turn, user_scope
+from ..version import credits_text
+
+log = logging.getLogger("sibyl.bot")
+
+COMMANDS = {
+    "help": "what this bot can do",
+    "credits": "who made this bot, its source and version",
+    "ask": "ask the bot something",
+    "model": "see or switch the AI model chain for this channel",
+    "reset": "forget this channel's conversation",
+    "remember": "make the bot remember something about you",
+    "forget": "make the bot forget something about you",
+    "memories": "what the bot remembers about you",
+    "ping": "is the bot alive",
+}
+
+
+class Ctx:
+    """one command call, from a prefix message or a slash command"""
+
+    def __init__(self, turn, can_manage, answer):
+        self.turn = turn
+        self.can_manage = can_manage
+        self.answer = answer  # async (text, ephemeral=False)
+
+
+class BotBase:
+    platform = "?"
+
+    def __init__(self, row, store, router):
+        self.row = row
+        self.config = row["config"]
+        self.store = store
+        self.router = router
+        self.log = logging.LoggerAdapter(logging.getLogger(f"sibyl.{self.platform}"), {"bot": row["id"]})
+        self.plugins = plugins.for_bot(self.config)
+        self.brain = Brain(self)
+        self.status = "starting"
+        self.error = ""
+        self.user_id = ""
+        self.user_name = ""
+        self.locks = {}
+        plugins.call(self.plugins, "setup", self)
+
+    # ---- when to answer ----
+    def allowed_channel(self, channel_id):
+        ids = [c.strip() for c in str(self.config.get("channels") or "").split(",") if c.strip()]
+        return not ids or str(channel_id) in ids
+
+    def should_answer(self, is_dm, mentioned, replied_to_me, named):
+        mode = self.config.get("reply_mode") or "mention"
+        if mode == "off":
+            return False
+        if is_dm or mentioned or replied_to_me or named:
+            return True
+        if mode == "all":
+            return True
+        return mode == "chance" and random.random() < float(self.config.get("reply_chance") or 0)
+
+    def named(self, text):
+        name = self.row["name"].lower().strip()
+        return bool(name) and len(name) > 2 and name in str(text or "").lower().split()
+
+    # ---- commands ----
+    def parse_prefix(self, text):
+        prefix = self.config.get("prefix") or ""
+        if not prefix or not text.lower().startswith(prefix.lower()):
+            return None
+        rest = text[len(prefix):].strip()
+        if not rest:
+            return None
+        name, _, args = rest.partition(" ")
+        return name.lower(), args.strip()
+
+    def command_names(self):
+        return list(COMMANDS) + list(plugins.commands(self.plugins))
+
+    async def command(self, ctx, name, args):
+        t = ctx.turn
+        bid = self.row["id"]
+        extra = plugins.commands(self.plugins)
+        if name in extra:
+            out = await extra[name](t, args)
+            if out:
+                await ctx.answer(out)
+            return True
+        if name == "help":
+            p = self.config.get("prefix") or ""
+            lines = [f"**{self.row['name']}**, an AI on Sibyl. talk to me by mentioning me, replying to me, or in DMs."]
+            lines += [f"`{p}{n}` {d}" for n, d in COMMANDS.items()]
+            lines += [f"`{p}{n}`" for n in extra]
+            await ctx.answer("\n".join(lines), ephemeral=True)
+        elif name == "credits":
+            await ctx.answer(credits_text(self.row["name"]))
+        elif name == "ping":
+            await ctx.answer("pong")
+        elif name == "ask":
+            if not args:
+                await ctx.answer("ask me what?", ephemeral=True)
+            else:
+                t.text = args
+                await self.answer_turn(t, ctx=ctx)
+        elif name == "model":
+            chains = [c["name"] for c in self.store.chains()]
+            now = self.brain.chain_for(t.scope) or (chains[0] if chains else "none")
+            if not args:
+                await ctx.answer(f"this channel uses **{now}**. chains: " + (", ".join(f"`{c}`" for c in chains) or "none yet")
+                                 + "\nswitch with `model <name>`, back to the default with `model default`.", ephemeral=True)
+            elif not ctx.can_manage:
+                await ctx.answer("only server managers and my owner can switch models", ephemeral=True)
+            elif args.lower() == "default":
+                self.store.set_pref(bid, t.scope, "chain", None)
+                await ctx.answer("back to the default model chain")
+            elif args not in chains:
+                await ctx.answer(f"there's no chain called `{args}`. chains: " + ", ".join(f"`{c}`" for c in chains), ephemeral=True)
+            else:
+                self.store.set_pref(bid, t.scope, "chain", args)
+                await ctx.answer(f"this channel now uses **{args}**")
+        elif name == "reset":
+            if not ctx.can_manage and not t.is_dm:
+                await ctx.answer("only server managers and my owner can reset the conversation", ephemeral=True)
+            else:
+                self.store.clear_history(bid, t.scope)
+                await ctx.answer("conversation forgotten. fresh start")
+        elif name == "remember":
+            if not args:
+                await ctx.answer("remember what?", ephemeral=True)
+            else:
+                self.store.add_memory(bid, user_scope(t), args[:500], subject=t.author_name, source="command")
+                await ctx.answer("got it, i'll remember that", ephemeral=True)
+        elif name == "forget":
+            gone = self.store.memories(bid, user_scope(t), search=args[:100], limit=5) if args else []
+            for m in gone:
+                self.store.delete_memory(m["id"])
+            await ctx.answer(f"forgot {len(gone)} thing{'s' if len(gone) != 1 else ''}" if gone else "i don't remember anything like that", ephemeral=True)
+        elif name == "memories":
+            rows = self.store.memories(bid, user_scope(t), limit=20)
+            await ctx.answer("what i remember about you:\n" + "\n".join(f"- {r['text']}" for r in rows) if rows else "i don't remember anything about you yet",
+                             ephemeral=True)
+        else:
+            return False
+        return True
+
+    # ---- answering ----
+    async def answer_turn(self, turn, ctx=None):
+        lock = self.locks.setdefault(turn.scope, asyncio.Lock())
+        async with lock:  # one answer at a time per channel, so replies don't interleave
+            try:
+                async with self.typing(turn):
+                    reply = await self.brain.respond(turn)
+            except Exception as e:  # noqa: BLE001
+                self.log.exception("answering %s failed", turn.author_name)
+                msg = "my brain isn't answering right now, try again in a bit" if "chain" in str(e) else "something went wrong on my side"
+                if ctx:
+                    await ctx.answer(msg, ephemeral=True)
+                else:
+                    await self.send_text(turn, msg)
+                return
+            meta = reply.meta or {}
+            self.log.info("answered %s in %s with %s / %s%s", turn.author_name, turn.scope, meta.get("provider"), meta.get("model"),
+                          f" ({', '.join(reply.notes)})" if reply.notes else "")
+            await self.deliver(turn, reply, ctx)
+
+    async def deliver(self, turn, reply, ctx=None):
+        st = self.config["style"]
+        msgs = list(reply.messages)
+        first = True
+        if reply.ui:
+            # the ui goes under the first message (or the text the UI model wrote for it)
+            text = reply.ui.get("text") or (msgs.pop(0) if msgs else "here")
+            await self.send_ui(turn, text, reply.ui, ctx)
+            first = False
+        for i, m in enumerate(msgs):
+            if not first and st.get("enabled"):
+                async with self.typing(turn):
+                    await asyncio.sleep(style.typing_delay(st, m))
+            if ctx and first:
+                await ctx.answer(m)
+            else:
+                await self.send_text(turn, m)
+            first = False
+        if reply.gif:
+            if not first and st.get("enabled"):
+                await asyncio.sleep(random.uniform(0.4, 1.2))
+            if ctx and first:
+                await ctx.answer(reply.gif)
+            else:
+                await self.send_text(turn, reply.gif)
+
+    # ---- a platform fills these in ----
+    async def start(self):
+        raise NotImplementedError
+
+    async def stop(self):
+        pass
+
+    def typing(self, turn):
+        """async context manager that shows typing in turn's channel"""
+        raise NotImplementedError
+
+    async def send_text(self, turn, text):
+        raise NotImplementedError
+
+    async def send_ui(self, turn, text, entry, ctx=None):
+        await self.send_text(turn, text)  # platforms without dynamic UI just send the words
+
+    async def dm_owner(self, text):
+        raise NotImplementedError
+
+
+class NullTyping:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+def turn_for(bot, scope, text, author_id, author_name, **kw):
+    return Turn(bot=bot, scope=scope, text=text, author_id=str(author_id), author_name=author_name, **kw)

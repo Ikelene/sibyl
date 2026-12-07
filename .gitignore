@@ -2,6 +2,14 @@
 .venv/
 __pycache__/
 *.py[cod]
-sibyl_state.json
 .pytest_cache/
 .DS_Store
+# everything Sibyl keeps (database with tokens, keys, memories, logs)
+data/
+*.db
+*.db-wal
+*.db-shm
+sibyl_state.json
+# private personalities: only the example plugin is in the repo
+plugins/*
+!plugins/example.py

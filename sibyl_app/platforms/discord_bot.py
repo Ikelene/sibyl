@@ -1,0 +1,144 @@
+"""Discord, through discord.py. Needs the Message Content intent turned on in the Developer Portal."""
+import asyncio
+import base64
+
+import discord
+from discord import app_commands
+
+from ..brain import strip_mention
+from .base import COMMANDS, BotBase, Ctx, turn_for
+
+MAX_IMAGE = 8_000_000
+
+
+class DiscordBot(BotBase):
+    platform = "discord"
+
+    def __init__(self, row, store, router):
+        super().__init__(row, store, router)
+        intents = discord.Intents.default()
+        intents.message_content = True
+        self.client = discord.Client(intents=intents, allowed_mentions=discord.AllowedMentions.none())
+        self.tree = app_commands.CommandTree(self.client)
+        self._setup_events()
+        self._setup_slash()
+
+    # ---- events ----
+    def _setup_events(self):
+        c = self.client
+
+        @c.event
+        async def on_ready():
+            self.user_id, self.user_name = str(c.user.id), c.user.name
+            self.status, self.error = "online", ""
+            self.log.info("Discord ready as %s (%s) in %d servers", c.user, c.user.id, len(c.guilds))
+            try:
+                await self.tree.sync()
+            except Exception as e:  # noqa: BLE001
+                self.log.warning("syncing slash commands failed: %s", e)
+
+        @c.event
+        async def on_message(message):
+            if message.author.bot or not self.client.user:
+                return
+            await self.on_message(message)
+
+    def _turn(self, message, text):
+        guild = message.guild
+        is_dm = guild is None
+        scope = f"discord:{guild.id if guild else 'dm'}:{message.channel.id}"
+        owner = str(self.row.get("owner_id") or "")
+        owner_space = (is_dm and str(message.author.id) == owner) or (guild is not None and str(guild.owner_id) == owner)
+        return turn_for(self, scope, text, message.author.id, message.author.display_name, guild_id=str(guild.id) if guild else "",
+                        channel_id=str(message.channel.id), is_dm=is_dm, owner_space=owner_space, extra={"message": message})
+
+    def _can_manage(self, user, guild):
+        if str(user.id) == str(self.row.get("owner_id") or ""):
+            return True
+        perms = getattr(user, "guild_permissions", None)
+        return bool(guild and perms and (perms.manage_guild or perms.administrator))
+
+    async def on_message(self, message):
+        if message.guild and not self.allowed_channel(message.channel.id):
+            return
+        text = message.content or ""
+        parsed = self.parse_prefix(text)
+        if parsed:
+            name, args = parsed
+            turn = self._turn(message, args)
+
+            async def answer(out, ephemeral=False):
+                await message.reply(out[:2000], mention_author=False)
+            if await self.command(Ctx(turn, self._can_manage(message.author, message.guild), answer), name, args):
+                return
+        me = self.client.user
+        mentioned = me in message.mentions
+        replied = bool(message.reference and isinstance(message.reference.resolved, discord.Message)
+                       and message.reference.resolved.author.id == me.id)
+        if not self.should_answer(message.guild is None, mentioned, replied, self.named(text)):
+            return
+        turn = self._turn(message, strip_mention(text, me.id) or "(no words)")
+        if self.config["features"].get("images"):
+            for a in message.attachments[:3]:
+                if (a.content_type or "").startswith("image/") and a.size <= MAX_IMAGE:
+                    try:
+                        turn.images.append((a.content_type.split(";")[0], base64.b64encode(await a.read()).decode()))
+                    except Exception as e:  # noqa: BLE001
+                        self.log.warning("couldn't read a picture: %s", e)
+        await self.answer_turn(turn)
+
+    # ---- slash commands: the same commands, with one optional text field ----
+    def _setup_slash(self):
+        for name, desc in list(COMMANDS.items()) + [(n, f"{n} ({self.row['name']})") for n in self.command_names() if n not in COMMANDS]:
+            self.tree.add_command(self._slash(name, desc[:100]))
+
+    def _slash(self, name, desc):
+        async def run(interaction: discord.Interaction, text: str = ""):
+            guild = interaction.guild
+            scope = f"discord:{guild.id if guild else 'dm'}:{interaction.channel_id}"
+            owner = str(self.row.get("owner_id") or "")
+            turn = turn_for(self, scope, text, interaction.user.id, interaction.user.display_name, guild_id=str(guild.id) if guild else "",
+                            channel_id=str(interaction.channel_id), is_dm=guild is None,
+                            owner_space=(guild is None and str(interaction.user.id) == owner) or (guild is not None and str(guild.owner_id) == owner))
+            state = {"used": False}
+            if name == "ask":
+                await interaction.response.defer(thinking=True)
+                state["used"] = True
+
+            async def answer(out, ephemeral=False):
+                if not state["used"]:
+                    state["used"] = True
+                    await interaction.response.send_message(out[:2000], ephemeral=ephemeral)
+                else:
+                    await interaction.followup.send(out[:2000], ephemeral=ephemeral)
+            await self.command(Ctx(turn, self._can_manage(interaction.user, guild), answer), name, text)
+        return app_commands.Command(name=name, description=desc, callback=run)
+
+    # ---- I/O ----
+    def typing(self, turn):
+        message = turn.extra.get("message")
+        channel = message.channel if message else self.client.get_channel(int(turn.channel_id))
+        return channel.typing()
+
+    async def send_text(self, turn, text):
+        message = turn.extra.get("message")
+        channel = message.channel if message else self.client.get_channel(int(turn.channel_id))
+        await channel.send(text[:2000])
+
+    async def dm_owner(self, text):
+        user = await self.client.fetch_user(int(self.row["owner_id"]))
+        await user.send(text[:2000])
+
+    async def start(self):
+        try:
+            await self.client.start(self.row["token"])
+        except discord.LoginFailure:
+            self.status, self.error = "error", "Discord refused the token"
+            raise
+        except discord.PrivilegedIntentsRequired:
+            self.status, self.error = "error", "turn on the Message Content intent in the Discord Developer Portal"
+            raise
+
+    async def stop(self):
+        await self.client.close()
+        await asyncio.sleep(0)

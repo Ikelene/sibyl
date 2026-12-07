@@ -1,0 +1,611 @@
+// Sibyl web UI. Plain JS, no build step: a hash router, one render function per page, and the JSON API in server.py.
+"use strict";
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const KEEP = "__keep__";
+let META = null;
+let LOCAL = true;
+let timers = [];
+
+async function api(method, path, body) {
+  const opt = { method, headers: { "X-Sibyl": "1" }, credentials: "same-origin" };
+  if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  const r = await fetch(path, opt);
+  let data = null;
+  try { data = await r.json(); } catch { data = null; }
+  if (r.status === 401 && !path.startsWith("/api/state")) { boot(); throw new Error("signed out"); }
+  if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+  return data;
+}
+
+function toast(msg, bad = false) {
+  const t = document.createElement("div");
+  t.className = "toast" + (bad ? " bad" : "");
+  t.textContent = msg;
+  $("#toasts").appendChild(t);
+  setTimeout(() => t.remove(), bad ? 6000 : 3200);
+}
+const fail = (e) => toast(e.message || String(e), true);
+
+function ago(ts) {
+  if (!ts) return "never";
+  const t = typeof ts === "number" ? ts * 1000 : Date.parse(ts);
+  const s = Math.round((Date.now() - t) / 1000);
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  if (s < 86400) return `${Math.round(s / 3600)}h ago`;
+  return `${Math.round(s / 86400)}d ago`;
+}
+const when = (iso) => iso ? new Date(iso).toLocaleString() : "unknown";
+const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+
+// ---- forms: name="a.b.c" maps into nested objects ----
+function collect(form) {
+  const out = {};
+  for (const el of $$("[name]", form)) {
+    let v;
+    if (el.type === "checkbox") v = el.checked;
+    else if (el.type === "number") v = el.value === "" ? 0 : Number(el.value);
+    else v = el.value;
+    const path = el.name.split(".");
+    let o = out;
+    path.slice(0, -1).forEach((k) => { o = o[k] = o[k] || {}; });
+    o[path[path.length - 1]] = v;
+  }
+  return out;
+}
+const get = (obj, path) => path.split(".").reduce((o, k) => (o == null ? undefined : o[k]), obj);
+
+function field(label, name, value, opts = {}) {
+  const type = opts.type || "text";
+  const attrs = `name="${esc(name)}" ${opts.placeholder ? `placeholder="${esc(opts.placeholder)}"` : ""} ${opts.step ? `step="${opts.step}"` : ""} ${opts.min !== undefined ? `min="${opts.min}"` : ""} ${opts.max !== undefined ? `max="${opts.max}"` : ""} ${opts.required ? "required" : ""} ${opts.list ? `list="${opts.list}"` : ""}`;
+  let input;
+  if (type === "textarea") input = `<textarea ${attrs} rows="${opts.rows || 6}">${esc(value)}</textarea>`;
+  else if (type === "select") input = `<select ${attrs}>${opts.options.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(value) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+  else input = `<input type="${type}" ${attrs} value="${esc(value)}" ${opts.secret ? 'class="secret" autocomplete="off"' : ""}>`;
+  return `<label class="f"><span>${esc(label)}</span>${input}${opts.hint ? `<small>${opts.hint}</small>` : ""}</label>`;
+}
+function toggle(label, name, value, hint = "") {
+  return `<label class="toggle"><input type="checkbox" name="${esc(name)}" ${value ? "checked" : ""}><span class="sw"></span><span><b>${esc(label)}</b>${hint ? `<small>${hint}</small>` : ""}</span></label>`;
+}
+
+// ---- sign in / first run ----
+async function boot() {
+  timers.forEach(clearInterval); timers = [];
+  let st;
+  try { st = await api("GET", "/api/state"); } catch (e) { $("#app").innerHTML = `<div class="gate"><p class="err">${esc(e.message)}</p></div>`; return; }
+  LOCAL = st.local;
+  if (st.setup || !st.signed_in) return gate(st.setup, st.local);
+  META = await api("GET", "/api/meta");
+  shell();
+  route();
+}
+
+function gate(setup, local) {
+  $("#app").innerHTML = `
+    <div class="gate"><div class="box"><div class="rule"><i></i><i></i><i></i></div><form class="in" id="gate">
+      <img src="/static/sibyl-mark.svg" alt="">
+      <h1>SIBYL</h1>
+      <p>${setup ? "First run. Pick the admin password for this web UI." : local ? "Sign in to manage your bots." : "Remote access. Sign in with the remote username and password."}</p>
+      ${local ? "" : field("Username", "username", "", { required: true })}
+      ${field("Password", "password", "", { type: "password", required: true })}
+      ${setup ? field("Password again", "again", "", { type: "password", required: true }) : ""}
+      <div class="err" id="gerr"></div>
+      <button class="primary" type="submit">${icon(setup ? "shield" : "key")} ${setup ? "Set password" : "Sign in"}</button>
+    </form></div></div>`;
+  $("#gate").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = collect(ev.target);
+    if (setup && f.password !== f.again) { $("#gerr").textContent = "the two passwords don't match"; return; }
+    try { await api("POST", setup ? "/api/setup" : "/api/login", { password: f.password, username: f.username }); boot(); }
+    catch (e) { $("#gerr").textContent = e.message; }
+  };
+  ($("[name=username]") || $("[name=password]")).focus();
+}
+
+// ---- shell ----
+const NAV = [
+  ["", "Overview", "dashboard"], ["bots", "Bots", "bot"], ["providers", "Providers", "server"], ["chains", "Models", "layers"],
+  null, ["memories", "Memories", "brain"], ["logs", "Logs", "scroll"], ["settings", "Settings", "settings"],
+];
+function shell() {
+  const v = META.version;
+  $("#app").innerHTML = `
+    <div class="shell">
+      <aside class="side">
+        <div class="brand"><img src="/static/sibyl-mark.svg" alt=""><div><b>SIBYL</b><small>multi-platform AI</small></div></div>
+        <div class="rule"><i></i><i></i><i></i></div>
+        <nav id="nav">${NAV.map((n) => n ? `<a href="#/${n[0]}" data-r="${n[0]}">${icon(n[2])}${n[1]}</a>` : '<div class="sep"></div>').join("")}</nav>
+        <div class="side-foot">
+          made by <a href="${esc(META.repo)}" target="_blank" rel="noopener">${esc(META.creator)}</a><br>
+          <a href="${esc(META.repo)}" target="_blank" rel="noopener">${esc(META.repo.replace("https://", ""))}</a><br>
+          ${v.short ? `commit ${esc(v.short)}${v.dirty ? " (modified)" : ""}` : "not a git checkout"}<br>
+          <a href="#" id="signout">sign out</a>
+        </div>
+      </aside>
+      <main><div class="top" id="top"></div><div class="page" id="page"></div></main>
+    </div>`;
+  $("#signout").onclick = async (e) => { e.preventDefault(); await api("POST", "/api/logout"); boot(); };
+}
+
+function topbar(title, sub, actions = "") {
+  $("#top").innerHTML = `<div><h1>${esc(title)}</h1>${sub ? `<p>${sub}</p>` : ""}</div><div class="row">${actions}</div>`;
+}
+
+document.addEventListener("click", (e) => { const t = e.target.closest("[data-href]"); if (t) location.hash = t.dataset.href; });
+window.addEventListener("hashchange", () => META && route());
+async function route() {
+  timers.forEach(clearInterval); timers = [];
+  const parts = location.hash.replace(/^#\/?/, "").split("/");
+  const r = parts[0] || "";
+  $$("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.r === r));
+  $("#page").innerHTML = "";
+  try {
+    if (r === "") await pageOverview();
+    else if (r === "bots" && parts[1]) await pageBot(parts[1], parts[2] || "settings");
+    else if (r === "bots") await pageBots();
+    else if (r === "providers") await pageProviders();
+    else if (r === "chains") await pageChains();
+    else if (r === "memories") await pageMemories();
+    else if (r === "logs") await pageLogs();
+    else if (r === "settings") await pageSettings();
+    else location.hash = "#/";
+  } catch (e) { if (e.message !== "signed out") $("#page").innerHTML = `<div class="panel"><div class="empty">${icon("alert")}${esc(e.message)}</div></div>`; }
+}
+
+const platformTag = (p) => `<span class="tag ${esc(p)}">${esc(p)}</span>`;
+const statusDot = (s) => `<span class="dot ${esc(s)}" title="${esc(s)}"></span>`;
+
+// ---- overview ----
+async function pageOverview() {
+  topbar("Overview", "Every bot, every model, at a glance.", `<button id="chk">${icon("refresh")} Check for updates</button>`);
+  const o = await api("GET", "/api/overview");
+  const online = o.bots.filter((b) => b.status === "online").length;
+  const up = o.updates || {};
+  $("#page").innerHTML = `
+    ${up.newer ? `<div class="banner">${icon("download")}<div><b>A newer Sibyl is out:</b> <span class="mono">${esc(up.latest.sha.slice(0, 7))}</span> ${esc(up.latest.message)}<div class="muted small">update with <span class="mono">git pull</span> in the Sibyl folder, then restart it. Every bot DMs its owner about it once.</div></div></div>` : ""}
+    <div class="grid g4">
+      <div class="stat" style="--c:var(--amber)"><b>${online}/${o.bots.length}</b><span>bots online</span></div>
+      <div class="stat" style="--c:var(--ember)"><b>${o.counts.providers}</b><span>providers</span></div>
+      <div class="stat" style="--c:var(--violet)"><b>${o.counts.chains}</b><span>model chains</span></div>
+      <div class="stat" style="--c:var(--bone-2)"><b>${o.counts.memories}</b><span>memories</span></div>
+    </div>
+    <div class="grid g2" style="margin-top:16px">
+      <div class="panel"><header><h2>${icon("bot")}Bots</h2><button class="sm" data-href="#/bots/new">${icon("plus")}Add bot</button></header>
+        <div class="body flush">${o.bots.length ? `<table><tbody>${o.bots.map((b) => `
+          <tr class="click" data-href="#/bots/${b.id}"><td style="width:24px">${statusDot(b.status)}</td>
+          <td><b>${esc(b.name)}</b><div class="muted small">${b.status === "online" ? `as ${esc(b.user)}` : esc(b.error || b.status)}</div></td>
+          <td style="text-align:right">${platformTag(b.platform)}</td></tr>`).join("")}</tbody></table>`
+          : `<div class="empty">${icon("bot")}No bots yet. Add one to get started.</div>`}</div></div>
+      <div class="panel"><header><h2>${icon("git")}Version</h2>${up.checked ? `<span class="muted small">checked ${ago(up.checked)}</span>` : ""}</header>
+        <div class="body"><table><tbody>
+          <tr><td class="muted">Commit</td><td class="mono">${esc(o.version.short || "unknown")} ${o.version.dirty ? '<span class="tag amber">modified</span>' : ""}</td></tr>
+          <tr><td class="muted">Branch</td><td class="mono">${esc(o.version.branch || "-")}</td></tr>
+          <tr><td class="muted">Committed</td><td>${when(o.version.committed)}</td></tr>
+          <tr><td class="muted">Pulled</td><td>${when(o.version.pulled)}</td></tr>
+          <tr><td class="muted">Latest</td><td>${up.latest ? `<span class="mono">${esc(up.latest.sha.slice(0, 7))}</span> ${up.newer ? '<span class="tag amber">update</span>' : '<span class="tag good">up to date</span>'}` : esc(up.error || "not checked yet")}</td></tr>
+        </tbody></table></div></div>
+    </div>
+    <div class="grid g2" style="margin-top:16px">
+      <div class="panel"><header><h2>${icon("cpu")}Models, last 24 hours</h2></header>
+        <div class="body flush">${o.usage.length ? `<table><thead><tr><th>Provider / model</th><th>OK</th><th>Failed</th><th>Avg</th></tr></thead><tbody>${o.usage.map((u) => `
+          <tr><td><b>${esc(u.provider)}</b><div class="muted small mono">${esc(u.model)}</div></td><td class="mono">${u.ok}</td>
+          <td class="mono" style="color:${u.failed ? "var(--bad)" : "inherit"}">${u.failed}</td><td class="mono">${(u.avg_ms / 1000).toFixed(1)}s</td></tr>`).join("")}</tbody></table>`
+          : `<div class="empty">${icon("cpu")}No model calls yet.</div>`}</div></div>
+      <div class="panel"><header><h2>${icon("alert")}Recent warnings</h2><a href="#/logs" class="small">all logs</a></header>
+        <div class="body flush">${o.errors.length ? `<div class="logs">${o.errors.map(logLine).join("")}</div>` : `<div class="empty">${icon("check")}Nothing has gone wrong.</div>`}</div></div>
+    </div>`;
+  $("#chk").onclick = async () => { try { const s = await api("POST", "/api/updates/check"); toast(s.error ? `check failed: ${s.error}` : s.newer ? "a newer version is out" : "you're up to date", !!s.error); route(); } catch (e) { fail(e); } };
+}
+
+// ---- bots ----
+async function pageBots() {
+  topbar("Bots", "Every bot runs at the same time. Discord, Ember and Fluxer, as many as you like.", `<button class="primary" data-href="#/bots/new">${icon("plus")}Add bot</button>`);
+  const bots = await api("GET", "/api/bots");
+  $("#page").innerHTML = bots.length ? `<div class="panel"><table><thead><tr><th></th><th>Name</th><th>Platform</th><th>Model chain</th><th>Owner</th><th>Features</th></tr></thead><tbody>
+    ${bots.map((b) => {
+      const f = b.config.features;
+      const feats = [["memories", "brain"], ["gifs", "image"], ["ui", "sparkles"], ["web", "globe"], ["email", "mail"]].filter(([k]) => f[k]).map(([k, i]) => `<span title="${k}">${icon(i)}</span>`).join(" ");
+      return `<tr class="click" data-href="#/bots/${b.id}"><td style="width:24px">${statusDot(b.status)}</td>
+        <td><b>${esc(b.name)}</b><div class="muted small">${b.enabled ? (b.status === "online" ? `online as ${esc(b.user)}` : esc(b.error || b.status)) : "disabled"}</div></td>
+        <td>${platformTag(b.platform)}</td><td class="mono">${esc(b.config.chain || "default")}</td><td class="mono small">${esc(b.owner_id)}</td><td class="row" style="color:var(--bone-2)">${feats || '<span class="muted">chat only</span>'}</td></tr>`;
+    }).join("")}</tbody></table></div>`
+    : `<div class="panel"><div class="empty">${icon("bot")}No bots yet.<br><br><button class="primary" data-href="#/bots/new">${icon("plus")}Add your first bot</button></div></div>`;
+}
+
+async function pageBot(id, tab) {
+  const isNew = id === "new";
+  const [chains, bots] = await Promise.all([api("GET", "/api/chains"), isNew ? [] : api("GET", "/api/bots")]);
+  const b = isNew ? { name: "", platform: "discord", token: "", owner_id: "", enabled: true, config: structuredClone(META.bot_defaults) } : bots.find((x) => String(x.id) === id);
+  if (!b) throw new Error("that bot doesn't exist");
+  topbar(isNew ? "Add a bot" : b.name, isNew ? "Connect a bot account and decide how it talks." : `${platformTag(b.platform)} &nbsp; ${statusDot(b.status)} ${esc(b.status === "online" ? `online as ${b.user}` : b.error || b.status)}`,
+    isNew ? "" : `<button id="restart">${icon("refresh")}Restart</button>`);
+  const tabs = isNew ? "" : `<div class="tabs">${[["settings", "Settings", "settings"], ["playground", "Playground", "chat"], ["conversations", "Conversations", "users"]].map(([k, l, i]) => `<a href="#/bots/${id}/${k}" class="${tab === k ? "on" : ""}">${icon(i)}${l}</a>`).join("")}</div>`;
+  $("#page").innerHTML = tabs + `<div id="tab"></div>`;
+  if (!isNew) $("#restart").onclick = async () => { await api("POST", `/api/bots/${id}/restart`); toast("restarting"); setTimeout(route, 1500); };
+  if (tab === "playground") return botPlayground(b);
+  if (tab === "conversations") return botConversations(b);
+  botForm(b, chains, isNew);
+}
+
+function botForm(b, chains, isNew) {
+  const c = b.config;
+  const chainOpts = [["", "default (the first chain)"], ...chains.map((x) => [x.name, x.name])];
+  const uiChainOpts = [["", "same as the bot's chain"], ...chains.map((x) => [x.name, x.name])];
+  const plugins = META.plugins;
+  const on = new Set(String(c.plugins || "").split(",").map((s) => s.trim()).filter(Boolean));
+  $("#tab").innerHTML = `<form id="bf" class="stack">
+    <fieldset><legend>${icon("bot")}Account</legend><div class="grid g2">
+      ${field("Name", "name", b.name, { required: true, hint: "Also what people can call it by. Shown in credits." })}
+      ${field("Platform", "platform", b.platform, { type: "select", options: [["discord", "Discord"], ["ember", "Ember"], ["fluxer", "Fluxer"]] })}
+      ${field("Bot token", "token", b.token, { type: "password", secret: true, required: isNew, hint: isNew ? "From the platform's developer settings." : "Leave as it is to keep the saved token." })}
+      ${field("Owner ID", "owner_id", b.owner_id, { required: true, hint: "Your user ID on this platform. Your bot DMs you when a newer Sibyl is out, and you can always manage it." })}
+      ${field("Owner username (Ember)", "config.owner_username", c.owner_username, { hint: "Ember instances give you a different ID on each one, so your username finds you everywhere." })}
+      <div class="stack">${toggle("Running", "enabled", b.enabled, "Off: the bot stays signed out.")}${toggle("Tell me about updates", "config.notify_updates", c.notify_updates, "DM the owner once per new Sibyl version.")}</div>
+    </div></fieldset>
+
+    <fieldset><legend>${icon("sparkles")}Personality</legend><div class="stack">
+      ${field("Persona (system prompt)", "config.persona", c.persona, { type: "textarea", rows: 7, hint: "Who the bot is and how it talks. Memories, tools and chat style get added after this." })}
+      <label class="f"><span>Plugins</span><small>Python files in the plugins/ folder that add a personality's own habits, lore and commands (how Jarvis runs on Sibyl).</small></label>
+      <div class="grid g3">${plugins.length ? plugins.map((p) => toggle(p, `plugin.${p}`, on.has(p))).join("") : '<div class="muted small">No plugins installed. See plugins/example.py.</div>'}</div>
+    </div></fieldset>
+
+    <fieldset><legend>${icon("layers")}Models</legend><div class="grid g2">
+      ${field("Model chain", "config.chain", c.chain, { type: "select", options: chainOpts, hint: "Tried in order: when one model or key fails, the next answers. Channels can switch with the model command." })}
+      ${field("Dynamic UI chain (Ember)", "config.ui_chain", c.ui_chain, { type: "select", options: uiChainOpts, hint: "Writes polls, forms and buttons. A bigger model than the chat one works best." })}
+    </div></fieldset>
+
+    <fieldset><legend>${icon("chat")}When it answers</legend><div class="grid g3">
+      ${field("Reply mode", "config.reply_mode", c.reply_mode, { type: "select", options: [["mention", "When mentioned, replied to or named"], ["all", "Every message"], ["chance", "Mentions + sometimes on its own"], ["off", "Commands only"]] })}
+      ${field("Chance to join in", "config.reply_chance", c.reply_chance, { type: "number", step: "0.01", min: 0, max: 1, hint: "For the 'sometimes' mode. 0.08 = 8% of messages." })}
+      ${field("Command prefix", "config.prefix", c.prefix, { hint: "s!help, s!credits... Discord and Ember also get slash commands." })}
+      ${field("Only in channels", "config.channels", c.channels, { placeholder: "everywhere", hint: "Channel IDs, comma separated. Empty: everywhere. DMs always work." })}
+      ${field("History length", "config.history", c.history, { type: "number", min: 0, max: 200, hint: "Messages of the channel it reads before answering." })}
+    </div></fieldset>
+
+    <fieldset><legend>${icon("send")}Chat style</legend><div class="stack">
+      ${toggle("Text like a person", "config.style.enabled", c.style.enabled, "Several short messages with typing in between, instead of one block. Code and long answers stay in one piece.")}
+      <div class="grid g3">
+        ${field("Messages per reply, at most", "config.style.max_messages", c.style.max_messages, { type: "number", min: 1, max: 10 })}
+        ${field("Words per message, at most", "config.style.max_words", c.style.max_words, { type: "number", min: 0, max: 200, hint: "0 = no cap. Jarvis uses 9." })}
+        <div>${toggle("lowercase", "config.style.lowercase", c.style.lowercase)}</div>
+        ${field("Typing pause, shortest (s)", "config.style.typing_min", c.style.typing_min, { type: "number", step: "0.1", min: 0 })}
+        ${field("Typing pause, longest (s)", "config.style.typing_max", c.style.typing_max, { type: "number", step: "0.1", min: 0 })}
+      </div>
+    </div></fieldset>
+
+    <fieldset><legend>${icon("zap")}Features</legend><div class="grid g2">
+      ${toggle("Memories", "config.features.memories", c.features.memories, "Remembers what people tell it. Manage them on the Memories page.")}
+      ${toggle("Memories everywhere", "config.features.memories_everywhere", c.features.memories_everywhere, "Off: memories are only used in your DMs and servers you own, so strangers can't fish for them.")}
+      ${toggle("GIFs", "config.features.gifs", c.features.gifs, "Sends reaction GIFs, like the Ember GIF picker: your saved GIFs first, then search. Set the sources in Settings.")}
+      ${field("GIF chance", "config.features.gif_chance", c.features.gif_chance, { type: "number", step: "0.01", min: 0, max: 1, hint: "How often it adds one on its own. Asked for = always." })}
+      ${toggle("Dynamic UI (Ember)", "config.features.ui", c.features.ui, "Polls, forms, buttons and cards under its messages. Only on Ember.")}
+      ${toggle("Web search + browsing", "config.features.web", c.features.web, "Looks things up and reads links. Never reads private network addresses.")}
+      ${toggle("Email", "config.features.email", c.features.email, "Sends email through the SMTP server in Settings. Owner only, unless you change that there.")}
+      ${toggle("Pictures", "config.features.images", c.features.images, "Looks at pictures people send (the model has to support it).")}
+    </div></fieldset>
+
+    <fieldset><legend>${icon("globe")}Platform</legend><div class="grid g2">
+      ${field("Ember discovery URL", "config.ember.discovery_url", c.ember.discovery_url, { hint: "The primary Ember instance." })}
+      ${field("Ember DMs discovery URL", "config.ember.dms_discovery_url", c.ember.dms_discovery_url, { hint: "Nookara's gateway, where bot DMs arrive. Empty: no DMs." })}
+      ${toggle("Join every Ember install", "config.ember.multi_instance", c.ember.multi_instance, "Connects to every Ember server that installed the bot.")}
+      ${field("Fluxer discovery URL", "config.fluxer.discovery_url", c.fluxer.discovery_url)}
+    </div></fieldset>
+
+    <div class="row end">${isNew ? "" : `<button type="button" class="danger" id="del">${icon("trash")}Delete bot</button>`}
+      <button class="primary" type="submit">${icon("check")}${isNew ? "Add bot" : "Save and restart"}</button></div>
+  </form>`;
+  $("#bf").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = collect(ev.target);
+    const plug = Object.entries(f.plugin || {}).filter(([, v]) => v).map(([k]) => k).join(",");
+    delete f.plugin;
+    f.config.plugins = plug;
+    if (!isNew && f.token === b.token) f.token = KEEP;
+    try {
+      if (isNew) { const r = await api("POST", "/api/bots", f); toast("bot added, connecting"); location.hash = `#/bots/${r.id}`; }
+      else { await api("PUT", `/api/bots/${b.id}`, f); toast("saved, restarting"); setTimeout(route, 1200); }
+    } catch (e) { fail(e); }
+  };
+  if (!isNew) $("#del").onclick = async () => {
+    if (!confirm(`Delete ${b.name}? Its conversations and memories go too. This can't be undone.`)) return;
+    await api("DELETE", `/api/bots/${b.id}`); toast("deleted"); location.hash = "#/bots";
+  };
+}
+
+function botPlayground(b) {
+  $("#tab").innerHTML = `<div class="panel"><header><h2>${icon("chat")}Talk to ${esc(b.name)}</h2><button class="sm" id="pgreset">${icon("refresh")}New conversation</button></header>
+    <div class="chat" id="pgchat"><div class="meta">You are the owner here. Tools, memories and the model chain work like in a real chat.</div></div>
+    <form id="pgf" class="row" style="padding:14px 18px;border-top:1px solid var(--line)"><input name="text" placeholder="say something..." autocomplete="off" style="flex:1"><button class="primary">${icon("send")}Send</button></form></div>`;
+  const chat = $("#pgchat");
+  const add = (html, cls) => { const d = document.createElement("div"); d.className = cls; d.innerHTML = html; chat.appendChild(d); chat.scrollTop = chat.scrollHeight; return d; };
+  $("#pgreset").onclick = async () => { await api("POST", `/api/bots/${b.id}/playground`, { reset: true }); chat.innerHTML = ""; toast("fresh start"); };
+  $("#pgf").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const text = ev.target.text.value.trim();
+    if (!text) return;
+    ev.target.text.value = "";
+    add(esc(text), "bubble me");
+    const wait = add("...", "bubble bot");
+    try {
+      const r = await api("POST", `/api/bots/${b.id}/playground`, { text });
+      wait.remove();
+      r.messages.forEach((m) => add(esc(m), "bubble bot"));
+      if (r.gif) add(`<img src="${esc(r.gif)}" alt="gif">`, "bubble bot");
+      if (r.ui) add(`<span class="who">dynamic UI</span><span class="mono small">${esc(JSON.stringify(r.ui).slice(0, 600))}</span>`, "bubble bot");
+      add(`${esc(r.meta.provider)} / ${esc(r.meta.model)}${r.meta.tried > 1 ? ` (after ${r.meta.tried - 1} fallbacks)` : ""}${r.notes.length ? " &middot; " + esc(r.notes.join(", ")) : ""}`, "meta");
+    } catch (e) { wait.textContent = e.message; wait.style.borderLeftColor = "var(--bad)"; }
+  };
+}
+
+async function botConversations(b) {
+  const convs = await api("GET", `/api/bots/${b.id}/conversations`);
+  $("#tab").innerHTML = `<div class="grid" style="grid-template-columns:320px 1fr">
+    <div class="panel"><header><h2>${icon("users")}Channels</h2></header><div class="body flush">${convs.length ? `<table><tbody>${convs.map((c) => `
+      <tr class="click" data-scope="${esc(c.scope)}"><td><div class="mono small">${esc(c.scope)}</div><div class="muted small">${c.messages} messages, ${ago(c.last)}</div></td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">${icon("chat")}No conversations yet.</div>`}</div></div>
+    <div class="panel"><header><h2 id="cvt">${icon("chat")}Pick a channel</h2><button class="sm danger" id="cvdel" hidden>${icon("trash")}Forget it</button></header><div class="chat" id="cv"></div></div></div>`;
+  $$("[data-scope]").forEach((tr) => tr.onclick = async () => {
+    const scope = tr.dataset.scope;
+    const rows = await api("GET", `/api/bots/${b.id}/conversation?scope=${encodeURIComponent(scope)}`);
+    $("#cvt").innerHTML = `${icon("chat")}<span class="mono">${esc(scope)}</span>`;
+    $("#cv").innerHTML = rows.map((r) => `<div class="bubble ${r.role === "assistant" ? "bot" : "me"}"><span class="who">${esc(r.author)} &middot; ${ago(r.ts)}</span>${esc(r.content)}</div>`).join("");
+    const del = $("#cvdel"); del.hidden = false;
+    del.onclick = async () => { if (!confirm("Forget this conversation?")) return; await api("DELETE", `/api/bots/${b.id}/conversation?scope=${encodeURIComponent(scope)}`); toast("forgotten"); botConversations(b); };
+  });
+}
+
+// ---- providers ----
+async function pageProviders() {
+  topbar("Providers", "Where the AI comes from: cloud APIs, or Ollama on your own machine. Add several keys and they take over from each other.",
+    `<button class="primary" id="addp">${icon("plus")}Add provider</button>`);
+  const ps = await api("GET", "/api/providers");
+  const kinds = META.kinds;
+  const card = (p) => `<form class="card" data-id="${p.id || ""}">
+    <div class="head"><div class="ico">${icon(p.kind === "ollama" ? "cpu" : "server")}</div><div style="flex:1">
+      <h3>${esc(p.name || "New provider")}</h3><div class="muted small">${esc((kinds[p.kind] || {}).label || p.kind)}</div></div>
+      ${p.id ? (p.enabled ? '<span class="tag good">on</span>' : '<span class="tag">off</span>') : '<span class="tag amber">new</span>'}</div>
+    <div class="body stack">
+      <div class="grid g2">${field("Name", "name", p.name)}${field("Type", "kind", p.kind, { type: "select", options: Object.entries(kinds).map(([k, v]) => [k, v.label]) })}</div>
+      ${field("Base URL", "base_url", p.base_url, { placeholder: (kinds[p.kind] || {}).base_url, hint: "Empty: the standard address. For Ollama, where it runs, like http://192.168.1.50:11434." })}
+      <label class="f"><span>API keys</span><small>Tried top to bottom. A key that fails with an auth or quota error sits out for 30 minutes.</small></label>
+      <div class="list-edit keys">${(p.keys.length ? p.keys : [""]).map((k, i) => keyRow(k, i)).join("")}</div>
+      <div><button type="button" class="sm addkey">${icon("plus")}Add key</button></div>
+      ${p.kind === "ollama" ? `<div class="grid g2">${field("Context size", "extra.num_ctx", (p.extra || {}).num_ctx || 8192, { type: "number" })}${field("Keep loaded for", "extra.keep_alive", (p.extra || {}).keep_alive || "15m")}</div>` : ""}
+      ${toggle("Enabled", "enabled", p.enabled !== false)}
+      <div class="models muted small"></div>
+    </div>
+    <div class="foot"><button class="primary" type="submit">${icon("check")}Save</button>
+      ${p.id ? `<button type="button" class="ls">${icon("layers")}Models</button><button type="button" class="test">${icon("play")}Test</button><button type="button" class="danger del" style="margin-left:auto">${icon("trash")}</button>` : ""}</div>
+  </form>`;
+  const render = (list) => {
+    $("#page").innerHTML = list.length ? `<div class="grid g2" id="pl">${list.map(card).join("")}</div>`
+      : `<div class="panel"><div class="empty">${icon("server")}No providers yet. Add OpenAI, Gemini, Anthropic, OpenRouter, or Ollama for local AI.</div></div>`;
+    $$("#pl form").forEach(wire);
+  };
+  const wire = (form) => {
+    const id = form.dataset.id;
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const f = collect(form);
+      const body = { name: f.name, kind: f.kind, base_url: f.base_url, enabled: f.enabled, extra: f.extra || {}, keys: $$(".keys input", form).map((i) => i.value) };
+      try { if (id) await api("PUT", `/api/providers/${id}`, body); else await api("POST", "/api/providers", body); toast("saved"); pageProviders(); } catch (e) { fail(e); }
+    };
+    $("[name=kind]", form).onchange = () => { if (!id) { const k = $("[name=kind]", form).value; $("[name=name]", form).value = kinds[k].label; } };
+    $(".addkey", form).onclick = () => { const l = $(".keys", form); l.insertAdjacentHTML("beforeend", keyRow("", l.children.length)); wireKeys(form); };
+    wireKeys(form);
+    if (!id) return;
+    $(".del", form).onclick = async () => { if (!confirm("Delete this provider? Chains that use it skip it.")) return; await api("DELETE", `/api/providers/${id}`); pageProviders(); };
+    $(".ls", form).onclick = async () => {
+      const box = $(".models", form); box.textContent = "loading...";
+      try { const ms = await api("GET", `/api/providers/${id}/models`); box.innerHTML = `<b>${ms.length} models:</b> <span class="mono">${ms.map(esc).join(", ")}</span>`; }
+      catch (e) { box.innerHTML = `<span style="color:var(--bad)">${esc(e.message)}</span>`; }
+    };
+    $(".test", form).onclick = async () => {
+      const model = prompt("Which model should answer the test?");
+      if (!model) return;
+      const box = $(".models", form); box.textContent = "testing every key...";
+      try {
+        const rs = await api("POST", `/api/providers/${id}/test`, { model });
+        box.innerHTML = rs.map((r) => `<div>${r.ok ? '<span class="tag good">ok</span>' : '<span class="tag bad">failed</span>'} <span class="mono">${esc(r.key || "no key")}</span> ${r.ms} ms: ${esc(r.text)}</div>`).join("");
+      } catch (e) { box.textContent = e.message; }
+    };
+  };
+  const wireKeys = (form) => $$(".keys .rm", form).forEach((b) => b.onclick = () => { b.closest(".item").remove(); });
+  render(ps);
+  $("#addp").onclick = () => {
+    const pl = $("#pl");
+    const html = card({ name: "Ollama (local)", kind: "ollama", base_url: "", keys: [], enabled: true, extra: {} });
+    if (pl) { pl.insertAdjacentHTML("afterbegin", html); wire(pl.firstElementChild); }
+    else { $("#page").innerHTML = `<div class="grid g2" id="pl">${html}</div>`; wire($("#pl form")); }
+  };
+}
+const keyRow = (k, i) => `<div class="item"><span class="n">${i + 1}</span><input class="secret" value="${esc(k)}" placeholder="key (empty for Ollama)" autocomplete="off"><button type="button" class="ghost rm" title="remove">${icon("x")}</button></div>`;
+
+// ---- chains ----
+async function pageChains() {
+  topbar("Models", "A chain is a list of models, tried in order. If one fails (no credit, rate limit, offline), the next one answers.",
+    `<button class="primary" id="addc">${icon("plus")}New chain</button>`);
+  const [chains, ps] = await Promise.all([api("GET", "/api/chains"), api("GET", "/api/providers")]);
+  if (!ps.length) { $("#page").innerHTML = `<div class="panel"><div class="empty">${icon("server")}Add a provider first.<br><br><a href="#/providers">Providers</a></div></div>`; return; }
+  const pOpts = ps.map((p) => [p.id, p.name]);
+  const modelCache = {};
+  const step = (s, i) => `<div class="item step"><span class="n">${i + 1}</span>
+    <select class="sp">${pOpts.map(([v, l]) => `<option value="${v}" ${String(v) === String(s.provider) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+    <input class="sm-model" value="${esc(s.model)}" placeholder="model name" list="ml-${esc(String(s.provider || ps[0].id))}">
+    <span class="row" style="gap:0"><button type="button" class="ghost up" title="up">${icon("arrowUp")}</button><button type="button" class="ghost down" title="down">${icon("arrowDown")}</button><button type="button" class="ghost rm" title="remove">${icon("x")}</button></span></div>`;
+  const card = (c) => `<form class="panel" data-id="${c.id || ""}"><header><h2>${icon("layers")}${esc(c.name || "new chain")}</h2>${c === chains[0] ? '<span class="tag amber">default</span>' : ""}</header>
+    <div class="body stack">
+      <div class="grid g2">${field("Name", "name", c.name, { hint: "One word. People switch to it with the model command, like s!model fast." })}${field("Note", "note", c.note, { placeholder: "what it's for" })}</div>
+      <label class="f"><span>Steps</span><small>Every key of step 1 is tried before step 2.</small></label>
+      <div class="list-edit steps">${(c.steps.length ? c.steps : [{ provider: ps[0].id, model: "" }]).map(step).join("")}</div>
+      <div><button type="button" class="sm adds">${icon("plus")}Add fallback</button></div>
+    </div>
+    <div class="row" style="padding:12px 18px;border-top:1px solid var(--line)"><button class="primary">${icon("check")}Save</button>${c.id ? `<button type="button" class="danger del" style="margin-left:auto">${icon("trash")}</button>` : ""}</div></form>`;
+  $("#page").innerHTML = `<div class="stack" id="cl">${chains.map(card).join("")}</div><div id="dl"></div>` + (chains.length ? "" : `<div class="panel" id="noc"><div class="empty">${icon("layers")}No chains yet. Make one: the first chain is every bot's default.</div></div>`);
+  const loadModels = async (pid) => {
+    if (modelCache[pid] !== undefined) return;
+    modelCache[pid] = [];
+    try { modelCache[pid] = await api("GET", `/api/providers/${pid}/models`); } catch { /* typing the name works too */ }
+    $("#dl").insertAdjacentHTML("beforeend", `<datalist id="ml-${pid}">${modelCache[pid].map((m) => `<option value="${esc(m)}">`).join("")}</datalist>`);
+  };
+  const renumber = (form) => $$(".steps .item", form).forEach((it, i) => { $(".n", it).textContent = i + 1; });
+  const wireSteps = (form) => $$(".steps .item", form).forEach((it) => {
+    const sel = $(".sp", it);
+    sel.onchange = () => { $(".sm-model", it).setAttribute("list", `ml-${sel.value}`); loadModels(sel.value); };
+    $(".sm-model", it).onfocus = () => loadModels(sel.value);
+    $(".rm", it).onclick = () => { it.remove(); renumber(form); };
+    $(".up", it).onclick = () => { if (it.previousElementSibling) it.parentNode.insertBefore(it, it.previousElementSibling); renumber(form); };
+    $(".down", it).onclick = () => { if (it.nextElementSibling) it.parentNode.insertBefore(it.nextElementSibling, it); renumber(form); };
+  });
+  const wire = (form) => {
+    const id = form.dataset.id;
+    wireSteps(form);
+    $(".adds", form).onclick = () => { $(".steps", form).insertAdjacentHTML("beforeend", step({ provider: ps[0].id, model: "" }, $$(".steps .item", form).length)); wireSteps(form); };
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const f = collect(form);
+      const body = { name: f.name, note: f.note, steps: $$(".steps .item", form).map((it) => ({ provider: Number($(".sp", it).value), model: $(".sm-model", it).value.trim() })) };
+      try { if (id) await api("PUT", `/api/chains/${id}`, body); else await api("POST", "/api/chains", body); toast("saved"); pageChains(); } catch (e) { fail(e); }
+    };
+    if (id) $(".del", form).onclick = async () => { if (!confirm("Delete this chain? Bots that use it fall back to the default.")) return; await api("DELETE", `/api/chains/${id}`); pageChains(); };
+  };
+  $$("#cl form").forEach(wire);
+  $("#addc").onclick = () => { $("#noc")?.remove(); $("#cl").insertAdjacentHTML("afterbegin", card({ name: "", note: "", steps: [] })); wire($("#cl form")); };
+}
+
+// ---- memories ----
+async function pageMemories() {
+  topbar("Memories", "What your bots remember. People add them by telling the bot things, or with the remember command.");
+  const bots = await api("GET", "/api/bots");
+  const botName = Object.fromEntries(bots.map((b) => [b.id, b.name]));
+  $("#page").innerHTML = `
+    <div class="panel" style="margin-bottom:16px"><header><h2>${icon("plus")}Add a memory</h2></header>
+      <form class="body grid" id="mf" style="grid-template-columns:200px 240px 1fr auto;align-items:end">
+        ${field("Bot", "bot_id", "", { type: "select", options: [["", "all bots"], ...bots.map((b) => [b.id, b.name])] })}
+        ${field("About", "scope", "global", { hint: "global, server:&lt;platform&gt;:&lt;id&gt;, or user:&lt;platform&gt;:&lt;id&gt;" })}
+        ${field("Memory", "text", "", { placeholder: "the server's movie night is on fridays" })}
+        <button class="primary">${icon("plus")}Add</button></form></div>
+    <div class="panel"><header><div class="row" style="flex:1">
+      <select id="mbot" style="width:200px"><option value="">every bot</option>${bots.map((b) => `<option value="${b.id}">${esc(b.name)}</option>`).join("")}</select>
+      <input id="mq" placeholder="search memories" style="max-width:320px"></div><span class="muted small" id="mcount"></span></header>
+      <div class="body flush" id="ml"></div></div>`;
+  const load = async () => {
+    const q = new URLSearchParams({ q: $("#mq").value, bot: $("#mbot").value });
+    const rows = await api("GET", `/api/memories?${q}`);
+    $("#mcount").textContent = `${rows.length} shown`;
+    $("#ml").innerHTML = rows.length ? `<table><thead><tr><th>Memory</th><th>About</th><th>Bot</th><th>Updated</th><th></th></tr></thead><tbody>${rows.map((m) => `
+      <tr data-id="${m.id}"><td style="width:50%"><div class="mt">${esc(m.text)}</div></td>
+      <td class="mono small">${esc(m.scope)}${m.subject ? `<div class="muted">${esc(m.subject)}</div>` : ""}</td>
+      <td class="small">${esc(m.bot_id ? botName[m.bot_id] || "deleted" : "all")}</td><td class="small muted">${ago(m.updated)}<div>${esc(m.source)}</div></td>
+      <td style="white-space:nowrap;text-align:right"><button class="ghost ed" title="edit">${icon("pencil")}</button><button class="ghost rm" title="delete">${icon("trash")}</button></td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">${icon("brain")}Nothing remembered yet.</div>`;
+    $$("#ml tr[data-id]").forEach((tr) => {
+      const id = tr.dataset.id;
+      $(".rm", tr).onclick = async () => { await api("DELETE", `/api/memories/${id}`); tr.remove(); };
+      $(".ed", tr).onclick = async () => {
+        const cell = $(".mt", tr);
+        const text = prompt("Edit memory", cell.textContent);
+        if (text == null) return;
+        await api("PUT", `/api/memories/${id}`, { text }); cell.textContent = text; toast("saved");
+      };
+    });
+  };
+  let deb;
+  $("#mq").oninput = () => { clearTimeout(deb); deb = setTimeout(load, 250); };
+  $("#mbot").onchange = load;
+  $("#mf").onsubmit = async (ev) => { ev.preventDefault(); try { await api("POST", "/api/memories", collect(ev.target)); ev.target.text.value = ""; toast("remembered"); load(); } catch (e) { fail(e); } };
+  load();
+}
+
+// ---- logs ----
+const logLine = (l) => `<div class="l ${esc(l.level)}"><span class="muted">${clock(l.ts)}</span><span class="lv">${esc(l.level)}</span><span class="src" title="${esc(l.source)}">${esc(l.source.replace(/^sibyl\./, ""))}</span><span class="msg">${esc(l.message)}</span></div>`;
+async function pageLogs() {
+  topbar("Logs", "Live. New lines show up on their own.", `<button id="pause">${icon("pause")}Pause</button>`);
+  const bots = await api("GET", "/api/bots");
+  $("#page").innerHTML = `<div class="panel"><header><div class="row" style="flex:1">
+      <select id="lbot" style="width:180px"><option value="">every bot</option>${bots.map((b) => `<option value="${b.id}">${esc(b.name)}</option>`).join("")}</select>
+      <select id="llv" style="width:140px"><option value="">every level</option><option>info</option><option>warning</option><option>error</option></select>
+      <input id="lq" placeholder="filter" style="max-width:280px"></div></header>
+    <div class="logs" id="logs"></div></div>`;
+  let last = 0, paused = false;
+  const box = $("#logs");
+  const pull = async (reset) => {
+    if (paused && !reset) return;
+    if (reset) { last = 0; box.innerHTML = ""; }
+    const q = new URLSearchParams({ after: last, bot: $("#lbot").value, level: $("#llv").value, q: $("#lq").value, limit: reset ? 400 : 200 });
+    const rows = await api("GET", `/api/logs?${q}`);
+    if (!rows.length) { if (reset) box.innerHTML = `<div class="empty">${icon("scroll")}No log lines.</div>`; return; }
+    if (box.querySelector(".empty")) box.innerHTML = "";
+    const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+    box.insertAdjacentHTML("beforeend", rows.map(logLine).join(""));
+    last = rows[rows.length - 1].id;
+    while (box.children.length > 2000) box.firstChild.remove();
+    if (stick || reset) box.scrollTop = box.scrollHeight;
+  };
+  let deb;
+  ["#lbot", "#llv"].forEach((s) => $(s).onchange = () => pull(true));
+  $("#lq").oninput = () => { clearTimeout(deb); deb = setTimeout(() => pull(true), 300); };
+  $("#pause").onclick = (e) => { paused = !paused; e.currentTarget.innerHTML = paused ? `${icon("play")}Resume` : `${icon("pause")}Pause`; };
+  await pull(true);
+  timers.push(setInterval(() => pull(false).catch(() => {}), 2000));
+}
+
+// ---- settings ----
+async function pageSettings() {
+  topbar("Settings", "Things every bot shares.");
+  const s = await api("GET", "/api/settings");
+  const secret = (label, name, hint) => field(label, name, s[name], { type: "password", secret: true, hint: (s[name] === KEEP ? "Saved. Leave as it is to keep it. " : "") + hint });
+  $("#page").innerHTML = `<form id="sf" class="stack">
+    <fieldset><legend>${icon("image")}GIFs</legend><div class="grid g2">
+      ${secret("Ember bot token for GIFs", "gifs.ember_token", "Lets Discord and Fluxer bots use the Ember GIF picker: your saved GIFs and Ember's search. Ember bots use their own token.")}
+      ${field("Ember API", "gifs.ember_api", s["gifs.ember_api"])}
+      ${secret("Klipy API key", "gifs.klipy_key", "GIF search straight from Klipy, when there's no Ember token or Ember finds nothing.")}
+    </div></fieldset>
+    <fieldset><legend>${icon("globe")}Web search</legend><div class="grid g2">
+      ${field("SearXNG URL", "web.search_url", s["web.search_url"], { placeholder: "https://searx.example.com", hint: "Your own SearXNG with the JSON format on. Empty: DuckDuckGo." })}
+    </div></fieldset>
+    <fieldset><legend>${icon("mail")}Email</legend><div class="grid g3">
+      ${field("SMTP server", "email.host", s["email.host"], { placeholder: "smtp.example.com" })}
+      ${field("Port", "email.port", s["email.port"], { type: "number" })}
+      ${field("Security", "email.security", s["email.security"], { type: "select", options: [["starttls", "STARTTLS"], ["ssl", "SSL/TLS"], ["none", "None"]] })}
+      ${field("Username", "email.username", s["email.username"])}
+      ${secret("Password", "email.password", "")}
+      ${field("From address", "email.from", s["email.from"], { placeholder: "Sibyl <bot@example.com>" })}
+      ${field("Allowed recipients", "email.allowed", s["email.allowed"], { placeholder: "anyone", hint: "Addresses or @domains, comma separated. Empty: anyone." })}
+      <div>${toggle("Owner only", "email.owner_only", s["email.owner_only"], "Only a bot's owner can make it send email.")}</div>
+      <div class="row" style="align-items:end"><input id="tto" placeholder="test@example.com" style="flex:1"><button type="button" id="tmail">${icon("send")}Send test</button></div>
+    </div></fieldset>
+    <fieldset><legend>${icon("download")}Updates</legend><div class="grid g3">
+      <div>${toggle("Check for updates", "updates.check", s["updates.check"], "Asks GitHub for the newest commit. Each bot DMs its owner once per new version.")}</div>
+      ${field("Every (hours)", "updates.interval_hours", s["updates.interval_hours"], { type: "number", min: 1 })}
+      ${field("Branch", "updates.branch", s["updates.branch"])}
+    </div></fieldset>
+    <fieldset><legend>${icon("scroll")}Keeping data</legend><div class="grid g3">
+      ${field("Logs (days)", "logs.keep_days", s["logs.keep_days"], { type: "number", min: 1 })}
+      ${field("Chat history (days)", "history.keep_days", s["history.keep_days"], { type: "number", min: 1 })}
+    </div></fieldset>
+    <div class="row end"><button class="primary">${icon("check")}Save settings</button></div>
+  </form>
+  ${LOCAL ? `<form id="rm" class="panel" style="margin-top:16px"><header><h2>${icon("shield")}Remote access</h2><span id="rmstate"></span></header><div class="body stack">
+    <div class="hint">This web UI only answers your local network. Anything through a Cloudflare tunnel, reverse proxy or forwarded port gets refused,
+      not even the page loads. To use it from outside, set a remote username and password here (only possible from the local network).
+      Remote sign-ins last 2 days and get locked out after 5 wrong tries.</div>
+    <div class="grid g3" style="align-items:end">${field("Username", "username", "")}${field("Password", "password", "", { type: "password", hint: "At least 12 characters, not the admin password." })}
+      <div class="row"><button>${icon("check")}Turn on / change</button><button type="button" class="danger" id="rmoff">${icon("x")}Turn off</button></div></div></div></form>` : ""}
+  ${LOCAL ? `<form id="pw" class="panel" style="margin-top:16px"><header><h2>${icon("key")}Admin password</h2></header><div class="body grid g3" style="align-items:end">
+    ${field("Current", "current", "", { type: "password" })}${field("New", "new", "", { type: "password" })}<button>${icon("check")}Change password</button></div></form>` : `<div class="panel" style="margin-top:16px"><div class="body muted">${icon("shield")} You're signed in remotely. The admin password and remote access can only be changed from the local network.</div></div>`}
+  <div class="panel" style="margin-top:16px"><header><h2>${icon("sparkles")}Credits</h2></header><div class="body"><pre class="mono small" style="margin:0;white-space:pre-wrap">${esc(META.credits)}</pre></div></div>`;
+  $("#sf").onsubmit = async (ev) => { ev.preventDefault(); try { const r = await api("PUT", "/api/settings", collect(ev.target)); toast(r.note || "saved"); } catch (e) { fail(e); } };
+  $("#tmail").onclick = async () => { try { await api("POST", "/api/email/test", { to: $("#tto").value }); toast("test email sent"); } catch (e) { fail(e); } };
+  if (!LOCAL) return;
+  const rmState = async () => { const r = await api("GET", "/api/remote"); $("#rmstate").innerHTML = r.enabled ? `<span class="tag amber">on for ${esc(r.username)}</span>` : '<span class="tag good">off: local only</span>'; $("#rm [name=username]").value = r.username; };
+  rmState();
+  $("#rm").onsubmit = async (ev) => { ev.preventDefault(); try { await api("PUT", "/api/remote", collect(ev.target)); ev.target.password.value = ""; toast("remote access is on"); rmState(); } catch (e) { fail(e); } };
+  $("#rmoff").onclick = async () => { if (!confirm("Turn remote access off? Remote sessions stop working at once.")) return; await api("DELETE", "/api/remote"); toast("local only again"); rmState(); };
+  $("#pw").onsubmit = async (ev) => { ev.preventDefault(); try { await api("POST", "/api/password", collect(ev.target)); toast("password changed"); ev.target.reset(); } catch (e) { fail(e); } };
+}
+
+boot();

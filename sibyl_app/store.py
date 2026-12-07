@@ -1,0 +1,319 @@
+"""Everything Sibyl keeps lives in one SQLite file: settings, providers, model chains, bots, memories, chat history and logs.
+
+Calls are synchronous and short. SQLite in WAL mode with one connection behind a lock is plenty for a chat bot, and it keeps
+the install free of a database server and of extra packages."""
+import json
+import sqlite3
+import threading
+import time
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS providers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL, base_url TEXT NOT NULL DEFAULT '',
+    keys TEXT NOT NULL DEFAULT '[]', enabled INTEGER NOT NULL DEFAULT 1, extra TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS chains (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, steps TEXT NOT NULL DEFAULT '[]', note TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS bots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, platform TEXT NOT NULL, token TEXT NOT NULL DEFAULT '',
+    owner_id TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1, config TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER, scope TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'chat', created REAL NOT NULL, updated REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS memories_scope ON memories (bot_id, scope);
+CREATE TABLE IF NOT EXISTS history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER NOT NULL, scope TEXT NOT NULL, role TEXT NOT NULL,
+    author TEXT NOT NULL DEFAULT '', content TEXT NOT NULL, ts REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS history_scope ON history (bot_id, scope, id);
+CREATE TABLE IF NOT EXISTS prefs (bot_id INTEGER NOT NULL, scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+    PRIMARY KEY (bot_id, scope, key));
+CREATE TABLE IF NOT EXISTS logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, level TEXT NOT NULL, bot_id INTEGER, source TEXT NOT NULL,
+    message TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS logs_ts ON logs (id);
+CREATE TABLE IF NOT EXISTS usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, bot_id INTEGER, provider_id INTEGER, model TEXT NOT NULL,
+    ok INTEGER NOT NULL, ms INTEGER NOT NULL, error TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS usage_ts ON usage (ts);
+"""
+
+DEFAULT_SETTINGS = {
+    "web.password_hash": "",
+    "web.secret": "",
+    "web.remote_user": "",
+    "web.remote_hash": "",
+    "updates.check": True,
+    "updates.interval_hours": 6,
+    "updates.branch": "main",
+    "gifs.klipy_key": "",
+    "gifs.ember_token": "",
+    "gifs.ember_api": "https://nookara.cc/chat/api/v1",
+    "web.search_url": "",
+    "email.host": "",
+    "email.port": 587,
+    "email.security": "starttls",
+    "email.username": "",
+    "email.password": "",
+    "email.from": "",
+    "email.allowed": "",
+    "email.owner_only": True,
+    "logs.keep_days": 14,
+    "history.keep_days": 30,
+}
+
+# the config every bot starts with: the web UI edits these and the platform code reads them
+BOT_DEFAULTS = {
+    "persona": "You are Sibyl, a sharp, friendly AI that hangs out in this chat. You are helpful, a little witty, and you keep it real.",
+    "chain": "",            # chain name; '' = the first chain
+    "prefix": "s!",
+    "reply_mode": "mention",  # mention | all | chance | off
+    "reply_chance": 0.08,
+    "channels": "",           # comma-separated ids it may talk in ('' = everywhere)
+    "history": 24,
+    "style": {
+        "enabled": True,
+        "max_messages": 3,
+        "max_words": 0,         # 0 = no cap on one message
+        "lowercase": False,
+        "typing_min": 0.6,
+        "typing_max": 2.2,
+    },
+    "features": {
+        "memories": True,
+        "memories_everywhere": False,  # off: memories are only read in the owner's servers and DMs
+        "gifs": False,
+        "gif_chance": 0.15,
+        "ui": False,
+        "web": False,
+        "email": False,
+        "images": True,
+    },
+    "ui_chain": "",           # the chain that writes dynamic UI ('' = the bot's own)
+    "plugins": "",            # comma-separated plugin names from plugins/
+    "ember": {"discovery_url": "https://chat.nookara.cc/bot/discovery", "multi_instance": True,
+              "dms_discovery_url": "https://nookara.cc/chat/api/discovery"},
+    "fluxer": {"discovery_url": "https://fluxer.app/.well-known/fluxer"},
+    "notify_updates": True,
+    "owner_username": "",     # Ember: user ids differ per instance, so the owner is also known by username
+}
+
+
+def merged(base, over):
+    """deep-merge two config dicts (over wins); keys only in `over` are kept"""
+    out = dict(base)
+    for k, v in (over or {}).items():
+        out[k] = merged(base[k], v) if isinstance(v, dict) and isinstance(base.get(k), dict) else v
+    return out
+
+
+class Store:
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.RLock()
+        self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.executescript(SCHEMA)
+
+    def q(self, sql, args=()):
+        with self.lock:
+            return [dict(r) for r in self.db.execute(sql, args).fetchall()]
+
+    def one(self, sql, args=()):
+        rows = self.q(sql, args)
+        return rows[0] if rows else None
+
+    def run(self, sql, args=()):
+        with self.lock:
+            cur = self.db.execute(sql, args)
+            return cur.lastrowid
+
+    # ---- settings ----
+    def get(self, key, default=None):
+        row = self.one("SELECT value FROM settings WHERE key = ?", (key,))
+        if row is None:
+            return DEFAULT_SETTINGS.get(key, default)
+        return json.loads(row["value"])
+
+    def set(self, key, value):
+        self.run("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                 (key, json.dumps(value)))
+
+    def settings(self):
+        out = dict(DEFAULT_SETTINGS)
+        for r in self.q("SELECT key, value FROM settings"):
+            out[r["key"]] = json.loads(r["value"])
+        return out
+
+    # ---- providers ----
+    @staticmethod
+    def _provider(r):
+        if r:
+            r["keys"] = json.loads(r["keys"])
+            r["extra"] = json.loads(r["extra"])
+            r["enabled"] = bool(r["enabled"])
+        return r
+
+    def providers(self):
+        return [self._provider(r) for r in self.q("SELECT * FROM providers ORDER BY id")]
+
+    def provider(self, pid):
+        return self._provider(self.one("SELECT * FROM providers WHERE id = ?", (pid,)))
+
+    def save_provider(self, p):
+        args = (p["name"], p["kind"], p.get("base_url", ""), json.dumps(p.get("keys", [])), int(p.get("enabled", True)),
+                json.dumps(p.get("extra", {})))
+        if p.get("id"):
+            self.run("UPDATE providers SET name=?, kind=?, base_url=?, keys=?, enabled=?, extra=? WHERE id=?", args + (p["id"],))
+            return p["id"]
+        return self.run("INSERT INTO providers (name, kind, base_url, keys, enabled, extra) VALUES (?,?,?,?,?,?)", args)
+
+    def delete_provider(self, pid):
+        self.run("DELETE FROM providers WHERE id = ?", (pid,))
+
+    # ---- chains ----
+    def chains(self):
+        rows = self.q("SELECT * FROM chains ORDER BY id")
+        for r in rows:
+            r["steps"] = json.loads(r["steps"])
+        return rows
+
+    def chain(self, name):
+        rows = self.chains()
+        if not rows:
+            return None
+        return next((c for c in rows if c["name"] == name), None) if name else rows[0]
+
+    def save_chain(self, c):
+        if c.get("id"):
+            self.run("UPDATE chains SET name=?, steps=?, note=? WHERE id=?", (c["name"], json.dumps(c["steps"]), c.get("note", ""), c["id"]))
+            return c["id"]
+        return self.run("INSERT INTO chains (name, steps, note) VALUES (?,?,?)", (c["name"], json.dumps(c["steps"]), c.get("note", "")))
+
+    def delete_chain(self, cid):
+        self.run("DELETE FROM chains WHERE id = ?", (cid,))
+
+    # ---- bots ----
+    @staticmethod
+    def _bot(r):
+        if r:
+            r["config"] = merged(BOT_DEFAULTS, json.loads(r["config"]))
+            r["enabled"] = bool(r["enabled"])
+        return r
+
+    def bots(self):
+        return [self._bot(r) for r in self.q("SELECT * FROM bots ORDER BY id")]
+
+    def bot(self, bid):
+        return self._bot(self.one("SELECT * FROM bots WHERE id = ?", (bid,)))
+
+    def save_bot(self, b):
+        args = (b["name"], b["platform"], b.get("token", ""), str(b.get("owner_id", "")), int(b.get("enabled", True)),
+                json.dumps(b.get("config", {})))
+        if b.get("id"):
+            self.run("UPDATE bots SET name=?, platform=?, token=?, owner_id=?, enabled=?, config=? WHERE id=?", args + (b["id"],))
+            return b["id"]
+        return self.run("INSERT INTO bots (name, platform, token, owner_id, enabled, config) VALUES (?,?,?,?,?,?)", args)
+
+    def delete_bot(self, bid):
+        with self.lock:
+            for t in ("bots WHERE id", "history WHERE bot_id", "prefs WHERE bot_id", "memories WHERE bot_id"):
+                self.db.execute(f"DELETE FROM {t} = ?", (bid,))
+
+    # ---- memories ----
+    def memories(self, bot_id=None, scope=None, search="", limit=500):
+        sql, args = "SELECT * FROM memories WHERE 1=1", []
+        if bot_id is not None:
+            sql += " AND (bot_id = ? OR bot_id IS NULL)"
+            args.append(bot_id)
+        if scope is not None:
+            sql += " AND scope = ?"
+            args.append(scope)
+        if search:
+            sql += " AND (text LIKE ? OR subject LIKE ?)"
+            args += [f"%{search}%"] * 2
+        return self.q(sql + " ORDER BY updated DESC LIMIT ?", args + [limit])
+
+    def add_memory(self, bot_id, scope, text, subject="", source="chat"):
+        now = time.time()
+        dupe = self.one("SELECT id FROM memories WHERE bot_id IS ? AND scope = ? AND lower(text) = lower(?)", (bot_id, scope, text))
+        if dupe:
+            self.run("UPDATE memories SET updated = ? WHERE id = ?", (now, dupe["id"]))
+            return dupe["id"]
+        return self.run("INSERT INTO memories (bot_id, scope, subject, text, source, created, updated) VALUES (?,?,?,?,?,?,?)",
+                        (bot_id, scope, subject, text, source, now, now))
+
+    def update_memory(self, mid, text, subject=None, scope=None):
+        row = self.one("SELECT * FROM memories WHERE id = ?", (mid,))
+        if not row:
+            return
+        self.run("UPDATE memories SET text = ?, subject = ?, scope = ?, updated = ? WHERE id = ?",
+                 (text, row["subject"] if subject is None else subject, row["scope"] if scope is None else scope, time.time(), mid))
+
+    def delete_memory(self, mid):
+        self.run("DELETE FROM memories WHERE id = ?", (mid,))
+
+    # ---- history ----
+    def history(self, bot_id, scope, limit):
+        rows = self.q("SELECT role, author, content, ts FROM history WHERE bot_id = ? AND scope = ? ORDER BY id DESC LIMIT ?",
+                      (bot_id, scope, limit))
+        return rows[::-1]
+
+    def add_history(self, bot_id, scope, role, content, author=""):
+        self.run("INSERT INTO history (bot_id, scope, role, author, content, ts) VALUES (?,?,?,?,?,?)",
+                 (bot_id, scope, role, author, content, time.time()))
+
+    def clear_history(self, bot_id, scope=None):
+        if scope is None:
+            self.run("DELETE FROM history WHERE bot_id = ?", (bot_id,))
+        else:
+            self.run("DELETE FROM history WHERE bot_id = ? AND scope = ?", (bot_id, scope))
+
+    def conversations(self, bot_id):
+        return self.q("SELECT scope, COUNT(*) AS messages, MAX(ts) AS last FROM history WHERE bot_id = ? GROUP BY scope ORDER BY last DESC LIMIT 200",
+                      (bot_id,))
+
+    # ---- per-channel prefs (model chain picked with a command, etc.) ----
+    def pref(self, bot_id, scope, key, default=None):
+        row = self.one("SELECT value FROM prefs WHERE bot_id = ? AND scope = ? AND key = ?", (bot_id, scope, key))
+        return json.loads(row["value"]) if row else default
+
+    def set_pref(self, bot_id, scope, key, value):
+        if value is None:
+            self.run("DELETE FROM prefs WHERE bot_id = ? AND scope = ? AND key = ?", (bot_id, scope, key))
+        else:
+            self.run("INSERT INTO prefs (bot_id, scope, key, value) VALUES (?,?,?,?) ON CONFLICT(bot_id, scope, key) DO UPDATE SET value = excluded.value",
+                     (bot_id, scope, key, json.dumps(value)))
+
+    # ---- logs + usage ----
+    def log(self, level, source, message, bot_id=None):
+        return self.run("INSERT INTO logs (ts, level, bot_id, source, message) VALUES (?,?,?,?,?)",
+                        (time.time(), level, bot_id, source, message[:4000]))
+
+    def logs(self, after=0, level=None, bot_id=None, search="", limit=300):
+        sql, args = "SELECT * FROM logs WHERE id > ?", [after]
+        if level:
+            sql += " AND level = ?"
+            args.append(level)
+        if bot_id is not None:
+            sql += " AND bot_id = ?"
+            args.append(bot_id)
+        if search:
+            sql += " AND message LIKE ?"
+            args.append(f"%{search}%")
+        return self.q(sql + " ORDER BY id DESC LIMIT ?", args + [limit])[::-1]
+
+    def add_usage(self, bot_id, provider_id, model, ok, ms, error=""):
+        self.run("INSERT INTO usage (ts, bot_id, provider_id, model, ok, ms, error) VALUES (?,?,?,?,?,?,?)",
+                 (time.time(), bot_id, provider_id, model, int(ok), int(ms), error[:300]))
+
+    def usage_summary(self, since):
+        return self.q("SELECT provider_id, model, SUM(ok) AS ok, SUM(1 - ok) AS failed, CAST(AVG(ms) AS INTEGER) AS avg_ms "
+                      "FROM usage WHERE ts > ? GROUP BY provider_id, model ORDER BY ok DESC", (since,))
+
+    def prune(self):
+        now = time.time()
+        self.run("DELETE FROM logs WHERE ts < ?", (now - float(self.get("logs.keep_days")) * 86400,))
+        self.run("DELETE FROM usage WHERE ts < ?", (now - 30 * 86400,))
+        self.run("DELETE FROM history WHERE ts < ?", (now - float(self.get("history.keep_days")) * 86400,))

@@ -1,0 +1,262 @@
+"""AI providers and fallback chains.
+
+A provider is one API (OpenAI, Gemini, Anthropic, OpenRouter, Ollama or anything OpenAI-compatible) with zero or more API keys.
+A chain is an ordered list of steps, each one {provider, model}. Asking a chain tries every key of the first step, then every key
+of the next step, and so on, until one answers. So when a key is out of credit, rate limited or revoked, the next one takes over.
+
+Messages handed to a provider are plain dicts: {"role": "user"|"assistant", "content": str, "images": [(mime, base64)]}."""
+import asyncio
+import json
+import logging
+import time
+
+import aiohttp
+
+log = logging.getLogger("sibyl.providers")
+
+KINDS = {
+    "openai": {"label": "OpenAI (ChatGPT)", "base_url": "https://api.openai.com/v1", "needs_key": True},
+    "gemini": {"label": "Google Gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta", "needs_key": True},
+    "anthropic": {"label": "Anthropic (Claude)", "base_url": "https://api.anthropic.com/v1", "needs_key": True},
+    "openrouter": {"label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "needs_key": True},
+    "ollama": {"label": "Ollama (local)", "base_url": "http://127.0.0.1:11434", "needs_key": False},
+    "compatible": {"label": "OpenAI-compatible", "base_url": "http://127.0.0.1:8080/v1", "needs_key": False},
+}
+
+
+class ProviderError(Exception):
+    def __init__(self, message, status=0, retry_other=True):
+        super().__init__(message)
+        self.status = status
+        self.retry_other = retry_other  # False: the request itself is bad, another key won't help (but another model might)
+
+
+def _err(status, body):
+    try:
+        data = json.loads(body)
+        e = data.get("error")
+        msg = (e.get("message") if isinstance(e, dict) else e) or data.get("message") or body
+    except (ValueError, AttributeError):
+        msg = body
+    return ProviderError(f"HTTP {status}: {str(msg)[:300]}", status)
+
+
+async def _post(url, payload, headers, timeout):
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s:
+        async with s.post(url, json=payload, headers=headers) as r:
+            body = await r.text()
+            if r.status >= 400:
+                raise _err(r.status, body)
+            return json.loads(body) if body else {}
+
+
+async def _get(url, headers, timeout=20):
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s:
+        async with s.get(url, headers=headers) as r:
+            body = await r.text()
+            if r.status >= 400:
+                raise _err(r.status, body)
+            return json.loads(body) if body else {}
+
+
+class Provider:
+    def __init__(self, row):
+        self.id = row["id"]
+        self.name = row["name"]
+        self.kind = row["kind"]
+        self.base = (row.get("base_url") or KINDS.get(row["kind"], {}).get("base_url", "")).rstrip("/")
+        self.keys = [k for k in row.get("keys") or [] if k]
+        self.extra = row.get("extra") or {}
+
+    def key_list(self):
+        return self.keys or [None]
+
+    async def chat(self, model, system, messages, opts, key):
+        k = self.kind
+        if k in ("openai", "openrouter", "compatible"):
+            return await self._openai(model, system, messages, opts, key)
+        if k == "ollama":
+            return await self._ollama(model, system, messages, opts)
+        if k == "gemini":
+            return await self._gemini(model, system, messages, opts, key)
+        if k == "anthropic":
+            return await self._anthropic(model, system, messages, opts, key)
+        raise ProviderError(f"unknown provider kind {k}", retry_other=False)
+
+    # -- OpenAI and everything that talks like it --
+    async def _openai(self, model, system, messages, opts, key):
+        out = [{"role": "system", "content": system}] if system else []
+        for m in messages:
+            if m.get("images"):
+                parts = [{"type": "text", "text": m["content"] or "(picture)"}]
+                parts += [{"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}} for mime, b64 in m["images"]]
+                out.append({"role": m["role"], "content": parts})
+            else:
+                out.append({"role": m["role"], "content": m["content"]})
+        payload = {"model": model, "messages": out, "temperature": opts.get("temperature", 0.8)}
+        if opts.get("max_tokens"):
+            payload["max_tokens" if self.kind != "openai" else "max_completion_tokens"] = opts["max_tokens"]
+        if opts.get("json"):
+            payload["response_format"] = {"type": "json_object"}
+        headers = {"Authorization": f"Bearer {key}"} if key else {}
+        if self.kind == "openrouter":
+            headers.update({"HTTP-Referer": "https://github.com/Ikelene/sibyl", "X-Title": "Sibyl"})
+        data = await _post(self.base + "/chat/completions", payload, headers, opts.get("timeout", 120))
+        try:
+            return data["choices"][0]["message"]["content"] or ""
+        except (KeyError, IndexError, TypeError):
+            raise ProviderError(f"unexpected reply: {str(data)[:200]}")
+
+    # -- Ollama's own API (pictures, keep_alive and think: false work better here than on its /v1) --
+    async def _ollama(self, model, system, messages, opts):
+        out = [{"role": "system", "content": system}] if system else []
+        for m in messages:
+            item = {"role": m["role"], "content": m["content"]}
+            if m.get("images"):
+                item["images"] = [b64 for _, b64 in m["images"]]
+            out.append(item)
+        payload = {"model": model, "messages": out, "stream": False, "keep_alive": self.extra.get("keep_alive", "15m"),
+                   "options": {"temperature": opts.get("temperature", 0.8), "num_ctx": int(self.extra.get("num_ctx", 8192))}}
+        if self.extra.get("think") is not None:
+            payload["think"] = bool(self.extra["think"])
+        if opts.get("json"):
+            payload["format"] = "json"
+        data = await _post(self.base + "/api/chat", payload, {}, opts.get("timeout", 300))
+        text = (data.get("message") or {}).get("content") or ""
+        return _strip_think(text)
+
+    # -- Gemini --
+    async def _gemini(self, model, system, messages, opts, key):
+        contents = []
+        for m in messages:
+            parts = [{"text": m["content"] or "(picture)"}]
+            parts += [{"inline_data": {"mime_type": mime, "data": b64}} for mime, b64 in m.get("images") or []]
+            contents.append({"role": "model" if m["role"] == "assistant" else "user", "parts": parts})
+        payload = {"contents": contents, "generationConfig": {"temperature": opts.get("temperature", 0.8)}}
+        if opts.get("max_tokens"):
+            payload["generationConfig"]["maxOutputTokens"] = opts["max_tokens"]
+        if opts.get("json"):
+            payload["generationConfig"]["responseMimeType"] = "application/json"
+        if system:
+            payload["system_instruction"] = {"parts": [{"text": system}]}
+        data = await _post(f"{self.base}/models/{model}:generateContent", payload, {"x-goog-api-key": key or ""}, opts.get("timeout", 120))
+        try:
+            return "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
+        except (KeyError, IndexError, TypeError):
+            reason = (data.get("promptFeedback") or {}).get("blockReason") or str(data)[:200]
+            raise ProviderError(f"no answer: {reason}")
+
+    # -- Anthropic --
+    async def _anthropic(self, model, system, messages, opts, key):
+        out = []
+        for m in messages:
+            parts = [{"type": "image", "source": {"type": "base64", "media_type": mime, "data": b64}} for mime, b64 in m.get("images") or []]
+            parts.append({"type": "text", "text": m["content"] or "(picture)"})
+            if out and out[-1]["role"] == m["role"]:  # it wants user/assistant turns to alternate
+                out[-1]["content"] += parts
+            else:
+                out.append({"role": m["role"], "content": parts})
+        if out and out[0]["role"] != "user":
+            out.insert(0, {"role": "user", "content": [{"type": "text", "text": "(conversation start)"}]})
+        payload = {"model": model, "max_tokens": opts.get("max_tokens") or 1024, "messages": out,
+                   "temperature": min(1.0, opts.get("temperature", 0.8))}
+        if system:
+            payload["system"] = system
+        headers = {"x-api-key": key or "", "anthropic-version": "2023-06-01"}
+        data = await _post(self.base + "/messages", payload, headers, opts.get("timeout", 120))
+        return "".join(p.get("text", "") for p in data.get("content") or [] if p.get("type") == "text")
+
+    # -- models list, for the web UI's model pickers --
+    async def models(self):
+        key = self.keys[0] if self.keys else None
+        k = self.kind
+        if k == "ollama":
+            data = await _get(self.base + "/api/tags", {})
+            return sorted(m["name"] for m in data.get("models") or [])
+        if k == "gemini":
+            data = await _get(f"{self.base}/models?pageSize=200", {"x-goog-api-key": key or ""})
+            return sorted(m["name"].split("/", 1)[-1] for m in data.get("models") or []
+                          if "generateContent" in (m.get("supportedGenerationMethods") or []))
+        if k == "anthropic":
+            data = await _get(self.base + "/models?limit=100", {"x-api-key": key or "", "anthropic-version": "2023-06-01"})
+            return [m["id"] for m in data.get("data") or []]
+        data = await _get(self.base + "/models", {"Authorization": f"Bearer {key}"} if key else {})
+        return sorted(m["id"] for m in data.get("data") or [])
+
+
+def _strip_think(text):
+    import re
+    return re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+
+
+def mask(key):
+    key = str(key or "")
+    return key[:4] + "..." + key[-4:] if len(key) > 12 else "set" if key else ""
+
+
+class Router:
+    """asks chains. Keys that just failed with auth/quota errors sit out for a while, so every message doesn't wait on them first."""
+    COOLDOWN = {401: 1800, 402: 1800, 403: 1800, 429: 60}
+
+    def __init__(self, store):
+        self.store = store
+        self.benched = {}  # (provider id, key) -> until
+
+    def _resolve(self, chain_name):
+        chain = self.store.chain(chain_name) or self.store.chain("")
+        if not chain:
+            raise ProviderError("no model chain is set up yet: add a provider and a chain in the web UI", retry_other=False)
+        providers = {p["id"]: p for p in self.store.providers()}
+        steps = []
+        for s in chain["steps"]:
+            row = providers.get(int(s.get("provider") or 0))
+            if row and row["enabled"] and s.get("model"):
+                steps.append((Provider(row), s["model"]))
+        if not steps:
+            raise ProviderError(f"chain '{chain['name']}' has no usable steps", retry_other=False)
+        return chain["name"], steps
+
+    async def ask(self, chain_name, system, messages, bot_id=None, **opts):
+        """-> (text, {"provider": name, "model": model, "chain": name, "tried": n})"""
+        name, steps = self._resolve(chain_name)
+        errors = []
+        tried = 0
+        now = time.time()
+        attempts = [(p, m, k) for p, m in steps for k in p.key_list()]
+        fresh = [a for a in attempts if self.benched.get((a[0].id, a[2]), 0) <= now]
+        for provider, model, key in fresh or attempts:  # (all benched: try them anyway)
+            tried += 1
+            started = time.monotonic()
+            try:
+                text = await provider.chat(model, system, messages, opts, key)
+                ms = (time.monotonic() - started) * 1000
+                self.store.add_usage(bot_id, provider.id, model, True, ms)
+                if tried > 1:
+                    log.warning("fell back to %s / %s after %d failed tries", provider.name, model, tried - 1, extra={"bot": bot_id})
+                return text, {"provider": provider.name, "provider_id": provider.id, "kind": provider.kind, "model": model,
+                              "chain": name, "tried": tried}
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001 - every failure means: try the next one
+                ms = (time.monotonic() - started) * 1000
+                status = getattr(e, "status", 0)
+                if status in self.COOLDOWN and key:
+                    self.benched[(provider.id, key)] = time.time() + self.COOLDOWN[status]
+                msg = f"{provider.name} / {model} (key {mask(key) or 'none'}): {e or type(e).__name__}"
+                errors.append(msg)
+                self.store.add_usage(bot_id, provider.id, model, False, ms, str(e))
+                log.warning("model call failed, trying the next: %s", msg, extra={"bot": bot_id})
+        raise ProviderError("every model in the chain failed:\n" + "\n".join(errors[-6:]))
+
+    async def test(self, provider_row, model):
+        p = Provider(provider_row)
+        results = []
+        for key in p.key_list():
+            started = time.monotonic()
+            try:
+                text = await p.chat(model, "Answer with one short sentence.", [{"role": "user", "content": "Say hello."}],
+                                    {"max_tokens": 60, "timeout": 60}, key)
+                results.append({"key": mask(key), "ok": True, "ms": int((time.monotonic() - started) * 1000), "text": text[:200]})
+            except Exception as e:  # noqa: BLE001
+                results.append({"key": mask(key), "ok": False, "ms": int((time.monotonic() - started) * 1000), "text": str(e)[:300]})
+        return results

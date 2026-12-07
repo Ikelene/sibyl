@@ -3,48 +3,43 @@
 </p>
 
 <p align="center">
-  <strong>A standalone Discord AI chatbot with memory, image understanding, and two providers.</strong>
+  <strong>One self-hosted AI on Discord, Ember and Fluxer at once, set up in its own web UI.</strong>
 </p>
 
 <p align="center">
   <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white">
-  <img alt="discord.py" src="https://img.shields.io/badge/discord.py-2.x-5865F2?style=flat-square&logo=discord&logoColor=white">
-  <img alt="ChatGPT" src="https://img.shields.io/badge/provider-ChatGPT-10A37F?style=flat-square&logo=openai&logoColor=white">
-  <img alt="Gemini" src="https://img.shields.io/badge/provider-Gemini-4285F4?style=flat-square&logo=googlegemini&logoColor=white">
-  <img alt="MIT License" src="https://img.shields.io/badge/license-MIT-87f7d0?style=flat-square">
+  <img alt="Discord" src="https://img.shields.io/badge/Discord-5865F2?style=flat-square&logo=discord&logoColor=white">
+  <img alt="Ember" src="https://img.shields.io/badge/Ember-FF6A2B?style=flat-square">
+  <img alt="Fluxer" src="https://img.shields.io/badge/Fluxer-8B5CFF?style=flat-square">
+  <img alt="Ollama" src="https://img.shields.io/badge/local%20AI-Ollama-0B0A12?style=flat-square">
+  <img alt="MIT License" src="https://img.shields.io/badge/license-MIT-FFC53D?style=flat-square">
 </p>
 
 # Sibyl
 
-Sibyl is a compact, self-hosted Discord AI chatbot. Connect a Discord token, choose ChatGPT or Gemini, and give each server its own provider, model, reply mode, and personality.
-
-No dashboard. No external database. No framework surrounding the framework.
+Sibyl runs as many chat bots as you want, on Discord, Ember and Fluxer, all at the same time from one process. Each bot
+has its own personality, model, features and owner. Everything is configured in a web UI: no config files to edit.
 
 ## Features
 
-- ChatGPT and Gemini API-key providers
-- Per-server provider, model, reply mode, and system prompt
-- Persistent conversation history per channel or DM
-- Mentions, replies, DMs, every-message mode, and occasional replies
-- Image understanding for Discord attachments
-- Discord-safe message splitting
-- Slash commands with permission checks
-- Suppressed user and role pings in AI output
-- Atomic JSON state writes
-- One application file with configuration grouped at the top
-
-## View it in action
-<center>
-<img width="300" alt="Ikelene_YjvMSJ13y7" src="https://github.com/user-attachments/assets/56113bd3-6006-4f42-a482-a14b7815c7c6" />
-<img width="300" alt="Ikelene_z1tkcQH3QZ" src="https://github.com/user-attachments/assets/0f1333f4-cb5d-4531-a721-4d794105b558" />
-<img width="300" alt="Ikelene_xzmlPYRoBm" src="https://github.com/user-attachments/assets/783d2baa-573b-4e85-93c3-f9f9a35760c2" />
-</center>
-
-## Requirements
-
-- Python 3.10 or newer
-- A Discord bot token
-- An OpenAI API key, a Gemini API key, or both
+- **Three platforms at once:** Discord, Ember (every instance it's installed on, plus Nookara DMs) and Fluxer.
+- **Local or cloud AI:** Ollama on your own hardware, OpenAI, Gemini, Anthropic, OpenRouter, or any OpenAI-compatible server.
+- **Model chains with fallback:** a chain is a list of models tried in order. Every key of a step is tried before the
+  next step, so a key that runs out of credit or gets rate limited hands over to the next one. Failing keys sit out for a while.
+- **Pick the model with a command:** `s!model fast` (or `/model`) switches a channel to another chain.
+- **Chats like a person:** several short messages with typing in between, an optional word cap and lowercase mode.
+- **Memories:** people tell it things and it remembers. By default memories are only used in the owner's DMs and servers,
+  so strangers can't fish for them. Manage, edit and delete them in the web UI.
+- **GIFs:** like the Ember GIF picker: the owner's saved GIFs first, then Ember's GIF search or Klipy.
+- **Ember dynamic UI:** polls, forms, buttons and cards under its messages, drawn by a second (bigger) model, with real vote counts.
+- **Web search and browsing:** SearXNG or DuckDuckGo, and it reads links. Private network addresses are refused.
+- **Email:** sends mail through your SMTP server. Owner only by default, with an allowed-recipients list.
+- **Pictures:** looks at images people send, when the model can.
+- **Plugins:** Python files that add a personality's own habits and commands (how Jarvis runs on Sibyl, see [PORTING-JARVIS.md](PORTING-JARVIS.md)).
+- **Credits:** every bot has a `credits` command: who made Sibyl, the repo, and the git commit and pull date it runs.
+- **Update alerts:** Sibyl checks GitHub, and every bot DMs its owner once when a newer version is out.
+- **Web UI:** overview, bots, providers, model chains, memories, live logs, a playground to talk to a bot, conversation
+  history, and settings.
 
 ## Quick start
 
@@ -52,126 +47,78 @@ No dashboard. No external database. No framework surrounding the framework.
 git clone https://github.com/Ikelene/sibyl.git
 cd sibyl
 python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-cp .env.example .env
-```
-
-Add your credentials to `.env`:
-
-```env
-DISCORD_TOKEN=your_discord_bot_token
-OPENAI_API_KEY=your_openai_api_key
-GEMINI_API_KEY=your_gemini_api_key
-DEFAULT_PROVIDER=chatgpt
-```
-
-Start Sibyl:
-
-```bash
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
 python sibyl.py
 ```
 
-All secret and configuration variables are declared together at the top of `sibyl.py`. Values are loaded from the environment, keeping credentials out of source control.
+Then open `http://<this machine's LAN address>:8710` (or `http://127.0.0.1:8710` on the machine itself):
 
-## Discord setup
+1. **Set the admin password** (first run).
+2. **Providers:** add one. For local AI, pick *Ollama* and enter where it runs, like `http://192.168.1.50:11434`.
+   Press *Models* to check it answers.
+3. **Models:** make a chain, like `local` with `qwen3:8b`, and add fallbacks (say, a Gemini key) under it.
+4. **Bots:** add a bot: platform, token, and **your user ID on that platform** (the owner: it can always manage the bot
+   and gets the update DMs). Pick its chain, personality and features.
+5. Try it in the bot's **Playground** tab, then talk to it in chat.
 
-1. Open the [Discord Developer Portal](https://discord.com/developers/applications).
-2. Create an application and add a bot.
-3. Enable **Message Content Intent** under **Bot → Privileged Gateway Intents**.
-4. Generate an invite with the `bot` and `applications.commands` scopes.
-5. Grant these permissions:
-   - View Channels
-   - Send Messages
-   - Send Messages in Threads
-   - Read Message History
-   - Attach Files
-   - Use Slash Commands
-6. Invite the bot to your server.
+Options: `--host`, `--port`, `--data` (or `SIBYL_HOST`, `SIBYL_PORT`, `SIBYL_DATA` in `.env`). Everything Sibyl keeps
+(tokens, API keys, memories, logs) is in `data/sibyl.db`: keep that folder private and back it up.
 
-## Providers
+## The web UI only answers your local network
 
-### ChatGPT
+Sibyl's web UI checks every request. It answers when the request comes straight from this machine or your LAN, to a
+local address. Anything that came through a **Cloudflare tunnel, a reverse proxy or a forwarded port** gets refused,
+page and all.
 
-```env
-DEFAULT_PROVIDER=chatgpt
-OPENAI_API_KEY=your_openai_api_key
-OPENAI_MODEL=gpt-4.1-mini
-```
+To use it from outside, set a remote username and password under **Settings, Remote access**. That can only be done
+from the local network, and it's separate from the admin password. Remote sign-ins last 2 days, lock out after 5 wrong
+tries, and can never change the admin password or remote access itself. Turning remote access off ends every remote
+session at once. Put it behind HTTPS (a Cloudflare tunnel does that for you).
 
-`OPENAI_BASE_URL` defaults to `https://api.openai.com/v1` and can point to an OpenAI-compatible Chat Completions endpoint.
+## Platform setup
 
-### Gemini
+**Discord:** create an application in the [Developer Portal](https://discord.com/developers/applications), add a bot,
+turn on the **Message Content Intent**, and invite it with the `bot` and `applications.commands` scopes.
+Your owner ID is your Discord user ID (Developer Mode, right-click yourself, Copy User ID).
 
-```env
-DEFAULT_PROVIDER=gemini
-GEMINI_API_KEY=your_gemini_api_key
-GEMINI_MODEL=gemini-2.5-flash
-```
+**Ember:** make a bot in Nookara, copy its token, and install it on your servers. One token covers every instance it's
+installed on. Set your **owner username** too: Ember instances give you a different ID on each one.
 
-Server managers can switch providers at runtime with `/provider`.
+**Fluxer:** make a bot on Fluxer and copy its token. Fluxer bots use the prefix (`s!help`), there are no slash commands.
 
 ## Commands
 
-- `/ask` sends a direct prompt.
-- `/provider` selects ChatGPT or Gemini.
-- `/model` changes the active model.
-- `/reply_mode` selects mentions, every message, or occasional replies.
-- `/system_prompt` changes the server or DM personality.
-- `/clear` clears the current conversation.
-- `/status` shows the active provider configuration.
+Prefix commands work everywhere (default prefix `s!`, set per bot); Discord and Ember also get slash commands.
 
-Provider, model, reply mode, and system prompt changes require **Manage Server**. `OWNER_ID` grants the bot owner the same access everywhere.
+| Command | What it does |
+|---|---|
+| `help` | what the bot can do |
+| `credits` | made by Ikelene, the repo, the commit and pull date |
+| `ask <text>` | ask it something |
+| `model [name]` | see the channel's model chain, or switch it (server managers and the owner) |
+| `reset` | forget this channel's conversation |
+| `remember <fact>` / `forget <text>` / `memories` | your memories |
+| `ping` | is it alive |
 
-## Reply modes
+## Updating
 
-- `mention` replies in DMs, when mentioned, or when someone replies to Sibyl.
-- `every` replies to every human message in an allowed channel.
-- `random` always replies to mentions and replies, with occasional responses controlled by `RANDOM_REPLY_CHANCE`.
-
-Restrict chat handling to specific channels with a comma-separated list:
-
-```env
-ALLOWED_CHANNEL_IDS=123456789012345678,234567890123456789
+```bash
+git pull
+pip install -r requirements.txt
 ```
 
-Leave it empty to allow every visible channel.
-
-## State
-
-Conversation history and server settings are stored in `sibyl_state.json` by default. Change the location with `STATE_FILE`.
-
-Only text history is persisted. Image bytes are sent to the selected provider for the current request and are not written to state.
+Then restart Sibyl. The Overview page shows the commit you run and whether a newer one is out.
 
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v
+pip install pytest
+python -m pytest tests
 ```
 
-## systemd
+The tests run offline: nothing talks to a platform or a model.
 
-```ini
-[Unit]
-Description=Sibyl Discord AI
-After=network-online.target
-Wants=network-online.target
+## Credits
 
-[Service]
-Type=simple
-WorkingDirectory=/opt/sibyl
-ExecStart=/opt/sibyl/.venv/bin/python /opt/sibyl/sibyl.py
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-```
-
-## Security
-
-Never commit real tokens. Keep them in `.env`, a secret manager, or service environment variables. Rotate any credential that reaches Git history.
-
-## License
-
-MIT
+Sibyl is made by [Ikelene](https://github.com/Ikelene). MIT licensed. Icons in the web UI are from [Lucide](https://lucide.dev) (ISC).

@@ -1,89 +1,263 @@
+"""Offline tests: nothing here talks to Discord, Ember, Fluxer or a model."""
 import asyncio
-import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
-import sibyl
+from sibyl_app import style, tools
+from sibyl_app.brain import Turn
+from sibyl_app.platforms.base import BotBase, Ctx
+from sibyl_app.providers import ProviderError, Router, mask
+from sibyl_app.store import BOT_DEFAULTS, Store, merged
+from sibyl_app.tools import email as mail
+from sibyl_app.tools import gifs, ui
+from sibyl_app.version import credits_text, is_newer
+from sibyl_app.web.server import _check, _hash
 
 
-class MessageHelpersTests(unittest.TestCase):
-    def test_split_message_respects_discord_limit_and_preserves_text(self):
-        text = "alpha\n" + ("x" * 4200) + "\nomega"
-        chunks = sibyl.split_message(text, 2000)
-        self.assertTrue(all(1 <= len(chunk) <= 2000 for chunk in chunks))
-        self.assertEqual("".join(chunks), text)
+def temp_store():
+    d = tempfile.mkdtemp()
+    return Store(str(Path(d) / "t.db"))
 
-    def test_strip_bot_mention_removes_both_discord_forms(self):
-        self.assertEqual(sibyl.strip_bot_mention("hello <@123> and <@!123>", 123), "hello  and")
 
-    def test_should_respond_in_dms(self):
-        self.assertTrue(sibyl.should_respond(True, False, False, "mention", 0.0))
+class StyleTests(unittest.TestCase):
+    ON = {"enabled": True, "max_messages": 3, "max_words": 0, "lowercase": False}
 
-    def test_should_respond_to_mentions_and_replies(self):
-        self.assertTrue(sibyl.should_respond(False, True, False, "mention", 0.0))
-        self.assertTrue(sibyl.should_respond(False, False, True, "mention", 0.0))
+    def test_lines_become_messages(self):
+        self.assertEqual(style.messages("hey there\nwhat's up", self.ON), ["hey there", "what's up"])
 
-    def test_every_mode_responds_to_every_human_message(self):
-        self.assertTrue(sibyl.should_respond(False, False, False, "every", 0.0))
+    def test_extra_lines_join_the_last_message(self):
+        out = style.messages("a\nb\nc\nd\ne", self.ON)
+        self.assertEqual(out, ["a", "b", "c d e"])
 
-    def test_random_mode_uses_configured_chance(self):
-        with patch("sibyl.random.random", return_value=0.2):
-            self.assertTrue(sibyl.should_respond(False, False, False, "random", 0.25))
-            self.assertFalse(sibyl.should_respond(False, False, False, "random", 0.1))
+    def test_actions_dropped_and_lowercase_keeps_links(self):
+        st = dict(self.ON, lowercase=True)
+        self.assertEqual(style.messages("*waves* Hello THERE https://Example.com/X", st), ["hello there https://Example.com/X"])
+
+    def test_word_cap_cuts_at_pauses(self):
+        st = dict(self.ON, max_words=5, max_messages=10)
+        out = style.messages("i checked the logs, and the server was fine all night long", st)
+        self.assertTrue(all(len(m.split()) <= 5 for m in out))
+        self.assertEqual(" ".join(out).replace(",", ""), "i checked the logs and the server was fine all night long")
+
+    def test_code_stays_together(self):
+        text = "here:\n```py\nprint(1)\n```"
+        self.assertEqual(style.messages(text, self.ON), [text])
+
+    def test_off_only_splits_for_length(self):
+        out = style.messages("x" * 4500, {"enabled": False})
+        self.assertEqual([len(c) for c in out], [2000, 2000, 500])
+
+
+class TagTests(unittest.TestCase):
+    def test_find_and_strip(self):
+        raw = "sure\n[gif: happy dance]\n(search: weather edmonton)"
+        self.assertEqual([t[:2] for t in tools.find(raw)], [("gif", "happy dance"), ("search", "weather edmonton")])
+        self.assertEqual(tools.strip(raw), "sure")
+
+    def test_email_parse(self):
+        self.assertEqual(mail.parse("a@b.co | hi | the body | with bar"), ("a@b.co", "hi", "the body | with bar"))
+
+    def test_email_allowed_list(self):
+        s = {"email.allowed": "me@x.com, @family.org"}
+        self.assertTrue(mail.allowed(s, "me@x.com"))
+        self.assertTrue(mail.allowed(s, "mom@family.org"))
+        self.assertFalse(mail.allowed(s, "stranger@evil.com"))
+        self.assertTrue(mail.allowed({"email.allowed": ""}, "anyone@any.com"))
+
+    def test_gif_asked(self):
+        self.assertTrue(gifs.asked("send me a gif of a cat"))
+        self.assertFalse(gifs.asked("don't send a gif"))
+
+    def test_ui_clean_adds_button_and_drops_personal(self):
+        parts = ui.clean([{"type": "card", "title": "t", "children": [
+            {"type": "radio", "id": "pick", "label": "pick", "options": ["a", "b"]},
+            {"type": "input", "id": "email", "label": "your email"}]}])
+        flat = list(ui.walk(parts))
+        self.assertFalse(any(p.get("id") == "email" for p in flat))
+        self.assertTrue(any(p["type"] == "button" for p in flat))
 
 
 class StoreTests(unittest.TestCase):
-    def test_store_persists_scoped_history_and_clear(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "state.json"
-            store = sibyl.StateStore(path)
-            store.append("guild:channel", "user", "hello", "Ikelene")
-            store.append("guild:channel", "assistant", "hi")
-            reloaded = sibyl.StateStore(path)
-            self.assertEqual([item["content"] for item in reloaded.history("guild:channel")], ["hello", "hi"])
-            reloaded.clear("guild:channel")
-            self.assertEqual(reloaded.history("guild:channel"), [])
+    def test_settings_defaults_and_set(self):
+        s = temp_store()
+        self.assertEqual(s.get("updates.branch"), "main")
+        s.set("updates.branch", "dev")
+        self.assertEqual(s.get("updates.branch"), "dev")
 
-    def test_store_limits_history(self):
-        with tempfile.TemporaryDirectory() as directory:
-            store = sibyl.StateStore(Path(directory) / "state.json")
-            for index in range(sibyl.MAX_HISTORY_MESSAGES + 4):
-                store.append("scope", "user", str(index))
-            self.assertEqual(len(store.history("scope")), sibyl.MAX_HISTORY_MESSAGES)
+    def test_bot_config_merges_defaults(self):
+        s = temp_store()
+        bid = s.save_bot({"name": "x", "platform": "discord", "token": "t", "owner_id": "1", "config": {"style": {"max_words": 9}}})
+        cfg = s.bot(bid)["config"]
+        self.assertEqual(cfg["style"]["max_words"], 9)
+        self.assertEqual(cfg["style"]["max_messages"], BOT_DEFAULTS["style"]["max_messages"])
 
+    def test_memories_dedupe(self):
+        s = temp_store()
+        a = s.add_memory(1, "user:discord:5", "likes tea")
+        b = s.add_memory(1, "user:discord:5", "Likes Tea")
+        self.assertEqual(a, b)
+        self.assertEqual(len(s.memories(1, "user:discord:5")), 1)
 
-class ProviderPayloadTests(unittest.TestCase):
-    def test_openai_payload_contains_system_and_history(self):
-        history = [{"role": "user", "content": "hello", "name": "Ikelene"}]
-        payload = sibyl.build_openai_payload(history, "rules", "gpt-4.1-mini")
-        self.assertEqual(payload["model"], "gpt-4.1-mini")
-        self.assertEqual(payload["messages"][0], {"role": "system", "content": "rules"})
-        self.assertIn("Ikelene: hello", payload["messages"][1]["content"])
-
-    def test_gemini_payload_maps_assistant_to_model(self):
-        history = [{"role": "assistant", "content": "hi"}, {"role": "user", "content": "hello"}]
-        payload = sibyl.build_gemini_payload(history, "rules")
-        self.assertEqual(payload["systemInstruction"]["parts"][0]["text"], "rules")
-        self.assertEqual(payload["contents"][0]["role"], "model")
-        self.assertEqual(payload["contents"][1]["role"], "user")
+    def test_merged_is_deep(self):
+        self.assertEqual(merged({"a": {"b": 1, "c": 2}}, {"a": {"b": 3}}), {"a": {"b": 3, "c": 2}})
 
 
-class ConfigurationTests(unittest.TestCase):
-    def test_provider_validation_rejects_unknown_provider(self):
-        with self.assertRaises(ValueError):
-            sibyl.validate_provider("claude")
+class RouterTests(unittest.TestCase):
+    def test_fallback_through_keys_and_models(self):
+        s = temp_store()
+        p1 = s.save_provider({"name": "one", "kind": "openai", "keys": ["bad-key-1111111", "bad-key-2222222"]})
+        p2 = s.save_provider({"name": "two", "kind": "ollama", "keys": []})
+        s.save_chain({"name": "main", "steps": [{"provider": p1, "model": "m1"}, {"provider": p2, "model": "m2"}]})
+        calls = []
 
-    def test_provider_validation_accepts_supported_providers(self):
-        self.assertEqual(sibyl.validate_provider("chatgpt"), "chatgpt")
-        self.assertEqual(sibyl.validate_provider("gemini"), "gemini")
+        async def fake_chat(self, model, system, messages, opts, key):
+            calls.append((self.name, key))
+            if self.name == "one":
+                raise ProviderError("HTTP 401: nope", 401)
+            return "hi from two"
+        from sibyl_app import providers
+        orig = providers.Provider.chat
+        providers.Provider.chat = fake_chat
+        try:
+            text, meta = asyncio.run(Router(s).ask("main", "sys", [{"role": "user", "content": "hey"}]))
+        finally:
+            providers.Provider.chat = orig
+        self.assertEqual(text, "hi from two")
+        self.assertEqual(meta["tried"], 3)
+        self.assertEqual([c[0] for c in calls], ["one", "one", "two"])
 
-    def test_default_branding_is_sibyl(self):
-        self.assertEqual(sibyl.BOT_NAME, "SIBYL")
-        self.assertEqual(sibyl.STATE_FILE, "sibyl_state.json")
-        self.assertIn("helpful conversational AI assistant", sibyl.SYSTEM_PROMPT)
+    def test_no_chain_is_a_clear_error(self):
+        with self.assertRaises(ProviderError):
+            asyncio.run(Router(temp_store()).ask("", "", []))
+
+    def test_mask(self):
+        self.assertEqual(mask("sk-1234567890abcdef"), "sk-1...cdef")
+        self.assertEqual(mask(""), "")
+
+
+class VersionTests(unittest.TestCase):
+    def test_credits_names_creator_and_repo(self):
+        text = credits_text("Jarvis")
+        self.assertIn("Ikelene", text)
+        self.assertIn("github.com/Ikelene/sibyl", text)
+        self.assertIn("commit", text)
+
+    def test_is_newer(self):
+        local = {"commit": "a" * 40, "committed": "2026-12-01T00:00:00+00:00"}
+        self.assertTrue(is_newer(local, {"sha": "b" * 40, "date": "2026-12-05T00:00:00Z"}))
+        self.assertFalse(is_newer(local, {"sha": "b" * 40, "date": "2026-11-05T00:00:00Z"}))
+        self.assertFalse(is_newer(local, {"sha": "a" * 40, "date": "2026-12-05T00:00:00Z"}))
+
+
+class PasswordTests(unittest.TestCase):
+    def test_hash_roundtrip(self):
+        h = _hash("correct horse")
+        self.assertTrue(_check("correct horse", h))
+        self.assertFalse(_check("wrong", h))
+
+
+class FakeBot(BotBase):
+    platform = "discord"
+
+    def __init__(self, store, router):
+        row = store.bot(store.save_bot({"name": "Sibyl", "platform": "discord", "token": "t", "owner_id": "42",
+                                        "config": {"style": {"typing_min": 0, "typing_max": 0}}}))
+        super().__init__(row, store, router)
+        self.sent = []
+
+    def typing(self, turn):
+        from sibyl_app.platforms.base import NullTyping
+        return NullTyping()
+
+    async def send_text(self, turn, text):
+        self.sent.append(text)
+
+
+class StubRouter:
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.seen = []
+
+    async def ask(self, chain, system, messages, bot_id=None, **opts):
+        self.seen.append((system, messages))
+        return self.answers.pop(0), {"provider": "stub", "model": "m", "chain": "main", "tried": 1}
+
+
+class BrainTests(unittest.TestCase):
+    def test_reply_is_split_and_remembered(self):
+        s = temp_store()
+        r = StubRouter(["oh nice\ni'll keep that in mind\n[remember: likes tea]"])
+        bot = FakeBot(s, r)
+        turn = Turn(bot=bot, scope="discord:1:2", text="i love tea", author_id="7", author_name="sam", guild_id="1", owner_space=True)
+        asyncio.run(bot.answer_turn(turn))
+        self.assertEqual(bot.sent, ["oh nice", "i'll keep that in mind"])
+        self.assertEqual([m["text"] for m in s.memories(bot.row["id"], "user:discord:7")], ["likes tea"])
+        hist = s.history(bot.row["id"], "discord:1:2", 10)
+        self.assertEqual([h["role"] for h in hist], ["user", "assistant"])
+
+    def test_memories_stay_out_of_strangers_servers(self):
+        s = temp_store()
+        r = StubRouter(["hi"])
+        bot = FakeBot(s, r)
+        s.add_memory(bot.row["id"], "global", "the owner's address is secret")
+        turn = Turn(bot=bot, scope="discord:9:9", text="what do you know", author_id="8", author_name="x", guild_id="9", owner_space=False)
+        asyncio.run(bot.brain.respond(turn))
+        self.assertNotIn("address", r.seen[0][0])
+
+    def test_credits_command(self):
+        s = temp_store()
+        bot = FakeBot(s, StubRouter([]))
+        out = []
+
+        async def answer(text, ephemeral=False):
+            out.append(text)
+        turn = Turn(bot=bot, scope="discord:1:2", text="", author_id="7", author_name="sam")
+        asyncio.run(bot.command(Ctx(turn, False, answer), "credits", ""))
+        self.assertIn("Ikelene", out[0])
+
+    def test_model_command_switches_chain_for_managers_only(self):
+        s = temp_store()
+        s.save_chain({"name": "fast", "steps": []})
+        bot = FakeBot(s, StubRouter([]))
+        out = []
+
+        async def answer(text, ephemeral=False):
+            out.append(text)
+        turn = Turn(bot=bot, scope="discord:1:2", text="", author_id="7", author_name="sam")
+        asyncio.run(bot.command(Ctx(turn, False, answer), "model", "fast"))
+        self.assertIsNone(s.pref(bot.row["id"], "discord:1:2", "chain"))
+        asyncio.run(bot.command(Ctx(turn, True, answer), "model", "fast"))
+        self.assertEqual(s.pref(bot.row["id"], "discord:1:2", "chain"), "fast")
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LocalOnlyTests(unittest.TestCase):
+    @staticmethod
+    def req(remote, host="192.168.1.20:8710", headers=None):
+        from aiohttp.test_utils import make_mocked_request
+        from unittest.mock import Mock
+        h = {"Host": host, **(headers or {})}
+        transport = Mock()
+        transport.get_extra_info.return_value = (remote, 50000)
+        return make_mocked_request("GET", "/", headers=h, transport=transport)
+
+    def test_lan_and_loopback_are_local(self):
+        from sibyl_app.web.server import is_local
+        self.assertTrue(is_local(self.req("192.168.1.50")))
+        self.assertTrue(is_local(self.req("127.0.0.1", "localhost:8710")))
+        self.assertTrue(is_local(self.req("10.0.0.4", "sibyl.lan:8710")))
+
+    def test_tunnels_and_proxies_are_not(self):
+        from sibyl_app.web.server import is_local
+        # cloudflared runs on the LAN, but adds its headers and the public host name
+        self.assertFalse(is_local(self.req("192.168.1.9", "sibyl.example.com", {"CF-Connecting-IP": "203.0.113.5"})))
+        self.assertFalse(is_local(self.req("127.0.0.1", "localhost:8710", {"X-Forwarded-For": "203.0.113.5"})))
+        # a proxy that strips headers still shows a public host name
+        self.assertFalse(is_local(self.req("127.0.0.1", "sibyl.example.com")))
+        # a forwarded port: a public address straight in
+        self.assertFalse(is_local(self.req("8.8.8.8", "24.64.10.20:8710")))
+        self.assertFalse(is_local(self.req("203.0.113.5", "24.64.10.20:8710")))

@@ -1,0 +1,88 @@
+"""Web search and page reading for the [search: ...] and [browse: ...] tags.
+
+Search uses a SearXNG instance when one is set in the web UI (Settings, its JSON API), otherwise DuckDuckGo's HTML page.
+Browsing refuses private, loopback and link-local addresses, so nobody in a chat can make the bot read your LAN."""
+import asyncio
+import html
+import ipaddress
+import re
+import socket
+from urllib.parse import parse_qs, unquote, urlparse
+
+import aiohttp
+from yarl import URL
+
+UA = "Mozilla/5.0 (compatible; SibylBot/2.0; +https://github.com/Ikelene/sibyl)"
+MAX_BYTES = 2_000_000
+
+
+async def search(query, searx_url="", n=6):
+    """-> [{"title", "url", "snippet"}]"""
+    query = query.strip()[:300]
+    if not query:
+        return []
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20), headers={"User-Agent": UA}) as s:
+        if searx_url:
+            async with s.get(searx_url.rstrip("/") + "/search", params={"q": query, "format": "json"}) as r:
+                data = await r.json(content_type=None)
+            return [{"title": i.get("title", ""), "url": i.get("url", ""), "snippet": i.get("content", "")}
+                    for i in (data.get("results") or [])[:n]]
+        async with s.post("https://html.duckduckgo.com/html/", data={"q": query}) as r:
+            page = await r.text()
+    out = []
+    for m in re.finditer(r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</a>', page, re.S):
+        url = m.group(1)
+        if "uddg=" in url:  # DuckDuckGo's redirect link
+            url = unquote(parse_qs(urlparse(url).query).get("uddg", [url])[0])
+        out.append({"title": _text(m.group(2)), "url": url, "snippet": _text(m.group(3))})
+        if len(out) >= n:
+            break
+    return out
+
+
+def _text(fragment):
+    return html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", fragment))).strip()
+
+
+def _public(host):
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror:
+        return False
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+            return False
+    return True
+
+
+async def browse(url, max_chars=6000):
+    """-> (title, readable text) of a public web page"""
+    url = url.strip().strip("<>")
+    if not re.match(r"https?://", url):
+        url = "https://" + url
+    for _ in range(5):  # follow redirects by hand, checking every hop
+        host = urlparse(url).hostname or ""
+        if not host or not await asyncio.to_thread(_public, host):
+            raise ValueError("that address isn't a public website")
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20), headers={"User-Agent": UA}) as s:
+            async with s.get(url, allow_redirects=False) as r:
+                if r.status in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+                    url = str(r.url.join(URL(r.headers["Location"])))
+                    continue
+                if r.status >= 400:
+                    raise ValueError(f"the page answered HTTP {r.status}")
+                ctype = r.headers.get("Content-Type", "")
+                raw = await r.content.read(MAX_BYTES)
+                break
+    else:
+        raise ValueError("too many redirects")
+    body = raw.decode("utf-8", errors="replace")
+    if "html" not in ctype and "<html" not in body[:500].lower():
+        return url, body[:max_chars]
+    title = _text((re.search(r"<title[^>]*>(.*?)</title>", body, re.S | re.I) or [None, ""])[1])
+    body = re.sub(r"<(script|style|noscript|svg|nav|footer|header|form)\b.*?</\1>", " ", body, flags=re.S | re.I)
+    body = re.sub(r"<(br|p|div|li|h[1-6]|tr)\b[^>]*>", "\n", body, flags=re.I)
+    text = html.unescape(re.sub(r"<[^>]+>", " ", body))
+    text = "\n".join(line.strip() for line in re.sub(r"[ \t]+", " ", text).split("\n") if len(line.strip()) > 2)
+    return title or url, text[:max_chars]
