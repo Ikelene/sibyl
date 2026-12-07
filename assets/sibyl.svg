@@ -1,17 +1,36 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-labelledby="title desc">
   <title id="title">Sibyl</title>
-  <desc id="desc">A hand-authored ASCII-inspired SIBYL wordmark in yellow and orange with offset outline lettering</desc>
-  <defs>
-    <clipPath id="upper">
-      <rect x="0" y="0" width="1200" height="155"/>
-    </clipPath>
-  </defs>
-  <rect width="1200" height="300" fill="#111111"/>
-  <g text-anchor="middle" font-family="DejaVu Sans Mono,Consolas,monospace" font-size="190" font-weight="900" letter-spacing="-12">
-    <text x="600" y="214" fill="none" stroke="#6b421e" stroke-width="4">SIBYL</text>
-    <text x="608" y="222" fill="none" stroke="#d0812d" stroke-width="3">SIBYL</text>
-    <text x="600" y="214" fill="#d0812d" stroke="#d0812d" stroke-width="2">SIBYL</text>
-    <text x="600" y="204" fill="#ffd400" stroke="#ffd400" stroke-width="2" clip-path="url(#upper)">SIBYL</text>
-    <text x="600" y="204" fill="none" stroke="#3b2d0a" stroke-width="3" clip-path="url(#upper)">SIBYL</text>
+  <desc id="desc">The Sibyl mark, an angular eye whose iris is a three-faced cube, beside an angular SIBYL wordmark</desc>
+  <rect width="1200" height="300" fill="#0B0A12"/>
+
+  <!-- mark (512 grid, scaled to 260) -->
+  <g transform="translate(150 20) scale(0.5078)">
+    <g fill="none" stroke-linejoin="miter" stroke-miterlimit="10">
+      <g stroke="#FFC53D" stroke-width="14" stroke-linecap="square">
+        <path d="M256 118V70"/>
+        <path d="M180 126L150 86"/>
+        <path d="M332 126L362 86"/>
+      </g>
+      <path d="M36 256L176 148H336L476 256L336 364H176Z" stroke="#F2ECE0" stroke-width="14"/>
+    </g>
+    <path d="M256 172L329 214L256 256L183 214Z" fill="#FFC53D"/>
+    <path d="M183 214L256 256V340L183 298Z" fill="#FF6A2B"/>
+    <path d="M329 214V298L256 340V256Z" fill="#8B5CFF"/>
+    <path d="M256 236L276 256L256 276L236 256Z" fill="#0B0A12"/>
+  </g>
+
+  <!-- wordmark: chamfered strokes on a 120-unit cap height -->
+  <g transform="translate(470 78) scale(1.2)" fill="none" stroke="#F2ECE0" stroke-width="18" stroke-linecap="square" stroke-linejoin="miter">
+    <path d="M90 0H22L0 22V44L16 60H74L90 76V98L68 120H0"/>
+    <path d="M124 0V120"/>
+    <path d="M158 0H226L246 20V40L230 60L246 80V100L226 120H158Z M158 60H230"/>
+    <path d="M280 0L325 55L370 0 M325 55V120"/>
+    <path d="M404 0V120H484"/>
+  </g>
+  <!-- three-face rule under the wordmark -->
+  <g transform="translate(470 240)">
+    <rect width="190" height="6" fill="#FFC53D"/>
+    <rect x="198" width="190" height="6" fill="#FF6A2B"/>
+    <rect x="396" width="190" height="6" fill="#8B5CFF"/>
   </g>
 </svg>

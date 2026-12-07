@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title">
+  <title id="title">Sibyl</title>
+  <!-- The oracle's eye. The iris is a cube with three faces: three chat platforms (Discord, Ember, Fluxer), one mind. -->
+  <rect width="512" height="512" fill="#0B0A12"/>
+  <g transform="translate(0 39)">
+  <g fill="none" stroke-linejoin="miter" stroke-miterlimit="10">
+    <!-- rays -->
+    <g stroke="#FFC53D" stroke-width="14" stroke-linecap="square">
+      <path d="M256 118V70"/>
+      <path d="M180 126L150 86"/>
+      <path d="M332 126L362 86"/>
+    </g>
+    <!-- lens -->
+    <path d="M36 256L176 148H336L476 256L336 364H176Z" stroke="#F2ECE0" stroke-width="14"/>
+  </g>
+  <!-- iris: three faces -->
+  <path d="M256 172L329 214L256 256L183 214Z" fill="#FFC53D"/>
+  <path d="M183 214L256 256V340L183 298Z" fill="#FF6A2B"/>
+  <path d="M329 214V298L256 340V256Z" fill="#8B5CFF"/>
+  <!-- pupil -->
+  <path d="M256 236L276 256L256 276L236 256Z" fill="#0B0A12"/>
+  </g>
+</svg>
