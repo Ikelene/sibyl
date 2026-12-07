@@ -662,7 +662,14 @@ async function pageSettings() {
     ${field("Current", "current", "", { type: "password" })}${field("New", "new", "", { type: "password" })}<button>${icon("check")}Change password</button></div></form>` : `<div class="panel" style="margin-top:16px"><div class="body muted">${icon("shield")} You're signed in remotely. The admin password and remote access can only be changed from the local network.</div></div>`}
   <div class="panel" style="margin-top:16px"><header><h2>${icon("sparkles")}Credits</h2></header><div class="body"><pre class="mono small" style="margin:0;white-space:pre-wrap">${esc(META.credits)}</pre></div></div>`;
   $("#sf").onsubmit = async (ev) => { ev.preventDefault(); try { const r = await api("PUT", "/api/settings", collect(ev.target)); toast(r.note || "saved"); } catch (e) { fail(e); } };
-  $("#tmail").onclick = async () => { try { await api("POST", "/api/email/test", { to: $("#tto").value }); toast("test email sent"); } catch (e) { fail(e); } };
+  // the test uses what's in the form, so it saves first
+  $("#tmail").onclick = async () => {
+    const b = $("#tmail"); b.disabled = true;
+    try { await api("PUT", "/api/settings", collect($("#sf"))); await api("POST", "/api/email/test", { to: $("#tto").value }); toast("saved, and the test email is sent"); }
+    catch (e) { fail(e); } finally { b.disabled = false; }
+  };
+  // each security setting has its usual port; picking one fills it in
+  $("[name='email.security']").onchange = (e) => { const p = { ssl: 465, starttls: 587, none: 25 }[e.target.value]; if (p) $("[name='email.port']").value = p; };
   if (!LOCAL) return;
   const rmState = async () => { const r = await api("GET", "/api/remote"); $("#rmstate").innerHTML = r.enabled ? `<span class="tag amber">on for ${esc(r.username)}</span>` : '<span class="tag good">off: local only</span>'; $("#rm [name=username]").value = r.username; };
   rmState();

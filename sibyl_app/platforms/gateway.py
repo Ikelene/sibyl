@@ -61,11 +61,19 @@ class Connection:
 
     async def req(self, method, path, **kw):
         url = path if path.startswith("http") else self.api + path
-        async with self.session.request(method, url, **kw) as r:
-            body = await r.text()
-            if r.status >= 400:
-                raise HTTPError(r.status, body)
-            return json.loads(body) if body else {}
+        for attempt in range(3):
+            async with self.session.request(method, url, **kw) as r:
+                body = await r.text()
+                if r.status == 429 and attempt < 2:  # rate limited: wait what it asks (a few seconds at most) and go again
+                    try:
+                        wait = float(json.loads(body).get("retry_after") or 1)
+                    except (ValueError, AttributeError):
+                        wait = 1.0
+                    await asyncio.sleep(min(max(wait, 0.2), 5))
+                    continue
+                if r.status >= 400:
+                    raise HTTPError(r.status, body)
+                return json.loads(body) if body else {}
 
     async def send(self, channel_id, content, ui=None):
         payload = {"content": content[:4000], "allowed_mentions": {"parse": []}}

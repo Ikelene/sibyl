@@ -62,6 +62,14 @@ class TagTests(unittest.TestCase):
     def test_email_parse(self):
         self.assertEqual(mail.parse("a@b.co | hi | the body | with bar"), ("a@b.co", "hi", "the body | with bar"))
 
+    def test_email_port_beats_a_wrong_security_setting(self):
+        self.assertEqual(mail.security_for(465, "starttls"), "ssl")
+        self.assertEqual(mail.security_for(587, "ssl"), "starttls")
+        self.assertEqual(mail.security_for(2525, "starttls"), "starttls")
+        import smtplib
+        self.assertIn("username or password", mail.explain(smtplib.SMTPAuthenticationError(535, b"no")))
+        self.assertIn("port", mail.explain(smtplib.SMTPServerDisconnected("timed out")))
+
     def test_email_allowed_list(self):
         s = {"email.allowed": "me@x.com, @family.org"}
         self.assertTrue(mail.allowed(s, "me@x.com"))

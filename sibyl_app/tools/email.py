@@ -31,6 +31,16 @@ def parse(value):
     return parts[0], parts[1] or "A message from Sibyl", parts[2]
 
 
+def security_for(port, sec):
+    """the two ports with only one right answer win over the dropdown: 465 is SSL from the first byte (STARTTLS there just
+    times out), 587 starts plain and upgrades (SSL there fails the handshake)"""
+    if port == 465 and sec == "starttls":
+        return "ssl"
+    if port == 587 and sec == "ssl":
+        return "starttls"
+    return sec
+
+
 def _send(settings, to, subject, body):
     msg = EmailMessage()
     msg["From"] = settings["email.from"]
@@ -38,6 +48,7 @@ def _send(settings, to, subject, body):
     msg["Subject"] = subject[:200]
     msg.set_content(body[:20000])
     host, port, sec = settings["email.host"], int(settings.get("email.port") or 587), settings.get("email.security") or "starttls"
+    sec = security_for(port, sec)
     ctx = ssl.create_default_context()
     if sec == "ssl":
         server = smtplib.SMTP_SSL(host, port, context=ctx, timeout=30)
@@ -53,6 +64,21 @@ def _send(settings, to, subject, body):
         server.quit()
 
 
+def explain(e):
+    """what went wrong, in words, for the web UI and the chat"""
+    if isinstance(e, smtplib.SMTPAuthenticationError):
+        return "the mail server refused the username or password"
+    if isinstance(e, smtplib.SMTPSenderRefused):
+        return "the mail server won't send from that From address (it has to be one the account owns)"
+    if isinstance(e, smtplib.SMTPRecipientsRefused):
+        return "the mail server refused that recipient"
+    if isinstance(e, (smtplib.SMTPServerDisconnected, TimeoutError, ssl.SSLError)):
+        return f"couldn't talk to the mail server ({e}). Check the port and security: SSL is port 465, STARTTLS is 587"
+    if isinstance(e, OSError) and not isinstance(e, smtplib.SMTPException):
+        return f"couldn't reach the mail server: {e}"
+    return str(e) or type(e).__name__
+
+
 async def send(settings, to, subject, body):
     to = to.strip().strip("<>")
     if not configured(settings):
@@ -61,4 +87,9 @@ async def send(settings, to, subject, body):
         raise ValueError(f"'{to}' isn't an email address")
     if not allowed(settings, to):
         raise ValueError(f"{to} isn't on the allowed list")
-    await asyncio.to_thread(_send, settings, to, subject, body)
+    try:
+        await asyncio.to_thread(_send, settings, to, subject, body)
+    except ValueError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(explain(e)) from e
