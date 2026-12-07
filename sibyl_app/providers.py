@@ -42,12 +42,15 @@ def _err(status, body):
 
 
 async def _post(url, payload, headers, timeout):
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s:
-        async with s.post(url, json=payload, headers=headers) as r:
-            body = await r.text()
-            if r.status >= 400:
-                raise _err(r.status, body)
-            return json.loads(body) if body else {}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s:
+            async with s.post(url, json=payload, headers=headers) as r:
+                body = await r.text()
+                if r.status >= 400:
+                    raise _err(r.status, body)
+                return json.loads(body) if body else {}
+    except asyncio.TimeoutError:
+        raise ProviderError(f"no answer in {int(timeout)}s (timed out)") from None
 
 
 async def _get(url, headers, timeout=20):
@@ -121,7 +124,7 @@ class Provider:
             payload["think"] = bool(self.extra["think"])
         if opts.get("json"):
             payload["format"] = "json"
-        data = await _post(self.base + "/api/chat", payload, {}, opts.get("timeout", 300))
+        data = await _post(self.base + "/api/chat", payload, {}, opts.get("timeout", float(self.extra.get("timeout") or 120)))
         text = (data.get("message") or {}).get("content") or ""
         return _strip_think(text)
 
@@ -242,7 +245,7 @@ class Router:
                 status = getattr(e, "status", 0)
                 if status in self.COOLDOWN and key:
                     self.benched[(provider.id, key)] = time.time() + self.COOLDOWN[status]
-                msg = f"{provider.name} / {model} (key {mask(key) or 'none'}): {e or type(e).__name__}"
+                msg = f"{provider.name} / {model} (key {mask(key) or 'none'}): {str(e) or type(e).__name__}"
                 errors.append(msg)
                 self.store.add_usage(bot_id, provider.id, model, False, ms, str(e))
                 log.warning("model call failed, trying the next: %s", msg, extra={"bot": bot_id})

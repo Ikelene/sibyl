@@ -373,3 +373,21 @@ class LocalOnlyTests(unittest.TestCase):
         # a forwarded port: a public address straight in
         self.assertFalse(is_local(self.req("8.8.8.8", "24.64.10.20:8710")))
         self.assertFalse(is_local(self.req("203.0.113.5", "24.64.10.20:8710")))
+
+
+def test_provider_timeout_is_named(monkeypatch):
+    """a hung model fails fast with a message that says it timed out (not an empty one)"""
+    import asyncio
+    from sibyl_app import providers
+
+    class Hang:
+        def __init__(self, *a, **k):
+            raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(providers.aiohttp, "ClientSession", Hang)
+    try:
+        asyncio.run(providers._post("http://x", {}, {}, 120))
+    except providers.ProviderError as e:
+        assert "timed out" in str(e) and "120" in str(e)
+    else:
+        raise AssertionError("no error")
