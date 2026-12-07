@@ -522,6 +522,8 @@ class WebBot(BotBase):
 async def security_headers(request, handler):
     resp = await handler(request)
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    if request.path.startswith("/static/"):
+        resp.headers.setdefault("Cache-Control", "no-cache")  # check for a newer file every time (a LAN, so it's cheap): updates show at once
     resp.headers.setdefault("X-Frame-Options", "DENY")
     resp.headers.setdefault("Referrer-Policy", "no-referrer")
     resp.headers.setdefault("Content-Security-Policy",

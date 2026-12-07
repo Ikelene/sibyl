@@ -17,6 +17,7 @@ async function api(method, path, body) {
   try { data = await r.json(); } catch { data = null; }
   if (r.status === 401 && !path.startsWith("/api/state")) { boot(); throw new Error("signed out"); }
   if (!r.ok) throw new Error((data && data.error) || `HTTP ${r.status}`);
+  if (method !== "GET" && unsaved.submitting) { markSaved(unsaved.submitting); unsaved.submitting = null; }  // that form is saved now
   return data;
 }
 
@@ -80,6 +81,7 @@ async function boot() {
   if (st.setup || !st.signed_in) return gate(st.setup, st.local);
   META = await api("GET", "/api/meta");
   shell();
+  unsavedBar();
   route();
 }
 
@@ -87,7 +89,7 @@ function gate(setup, local) {
   $("#app").innerHTML = `
     <div class="gate"><div class="box"><div class="rule"><i></i><i></i><i></i></div><form class="in" id="gate">
       <img src="/static/sibyl-mark.svg" alt="">
-      <h1>SIBYL</h1>
+      <h1>sibyl</h1>
       <p>${setup ? "First run. Pick the admin password for this web UI." : local ? "Sign in to manage your bots." : "Remote access. Sign in with the remote username and password."}</p>
       ${local ? "" : field("Username", "username", "", { required: true })}
       ${field("Password", "password", "", { type: "password", required: true })}
@@ -115,7 +117,7 @@ function shell() {
   $("#app").innerHTML = `
     <div class="shell">
       <aside class="side">
-        <div class="brand"><img src="/static/sibyl-mark.svg" alt=""><div><b>SIBYL</b><small>multi-platform AI</small></div></div>
+        <div class="brand"><img src="/static/sibyl-mark.svg" alt=""><div><b>sibyl</b><small>one AI, every chat</small></div></div>
         <div class="rule"><i></i><i></i><i></i></div>
         <nav id="nav">${NAV.map((n) => n ? `<a href="#/${n[0]}" data-r="${n[0]}">${icon(n[2])}${n[1]}</a>` : '<div class="sep"></div>').join("")}</nav>
         <div class="side-foot">
@@ -135,9 +137,51 @@ function topbar(title, sub, actions = "") {
 }
 
 document.addEventListener("click", (e) => { const t = e.target.closest("[data-href]"); if (t) location.hash = t.dataset.href; });
-window.addEventListener("hashchange", () => META && route());
+document.addEventListener("click", (e) => { if (!e.target.closest(".picker")) $(".picker")?.remove(); });  // menus close on a click elsewhere
+
+// ---- "you have unsaved changes": a bar at the bottom while a form differs from what was loaded ----
+// Forms that only do one thing at once (chat, add memory, passwords) don't count. A new, never-saved card always does.
+const UNTRACKED = "#pgf, #mf, #rm, #pw, #gate, [data-nodirty]";
+const unsaved = { snaps: new WeakMap(), dirty: new Set(), submitting: null, back: false, hash: location.hash };
+const tracked = () => $$("#page form").filter((f) => !f.matches(UNTRACKED));
+const snapshot = (f) => JSON.stringify($$("input, select, textarea", f).filter((el) => !el.closest("[data-nodirty]")).map((el) => el.type === "checkbox" ? el.checked : el.value));
+function recheck() {
+  unsaved.dirty.clear();
+  for (const f of tracked()) {
+    if (!unsaved.snaps.has(f)) unsaved.snaps.set(f, f.dataset.id === "" ? null : snapshot(f));
+    const snap = unsaved.snaps.get(f);
+    if (snap === null || snapshot(f) !== snap) unsaved.dirty.add(f);
+  }
+  const bar = $("#unsaved");
+  if (bar) bar.classList.toggle("on", unsaved.dirty.size > 0);
+}
+function markSaved(f) { if (f && f.isConnected) unsaved.snaps.set(f, snapshot(f)); recheck(); }
+function resetUnsaved() { unsaved.snaps = new WeakMap(); unsaved.dirty.clear(); $("#unsaved")?.classList.remove("on"); }
+function nudge() { const bar = $("#unsaved"); bar.classList.remove("shake"); void bar.offsetWidth; bar.classList.add("shake"); }
+document.addEventListener("input", recheck);
+document.addEventListener("change", recheck);
+document.addEventListener("submit", (e) => { unsaved.submitting = e.target; }, true);
+new MutationObserver(() => requestAnimationFrame(recheck)).observe(document.body, { childList: true, subtree: true });
+window.addEventListener("beforeunload", (e) => { if (unsaved.dirty.size) e.preventDefault(); });
+function unsavedBar() {
+  document.body.insertAdjacentHTML("beforeend", `<div id="unsaved" class="unsaved"><span>Careful, you have unsaved changes!</span>
+    <button type="button" class="ghost" id="usreset">Reset</button><button type="button" class="primary" id="ussave">${icon("check")}Save changes</button></div>`);
+  $("#usreset").onclick = () => { resetUnsaved(); route(); };
+  $("#ussave").onclick = () => [...unsaved.dirty].forEach((f) => f.requestSubmit());
+}
+
+// leaving the page while something is unsaved: stay, and shake the bar (like Discord)
+window.addEventListener("hashchange", () => {
+  if (!META) return;
+  if (unsaved.back) { unsaved.back = false; return; }
+  if (unsaved.dirty.size) { unsaved.back = true; location.hash = unsaved.hash; nudge(); return; }
+  unsaved.hash = location.hash;
+  route();
+});
 async function route() {
   timers.forEach(clearInterval); timers = [];
+  resetUnsaved();
+  unsaved.hash = location.hash;
   const parts = location.hash.replace(/^#\/?/, "").split("/");
   const r = parts[0] || "";
   $$("#nav a").forEach((a) => a.classList.toggle("on", a.dataset.r === r));
@@ -193,7 +237,7 @@ async function pageOverview() {
     <div class="grid g2" style="margin-top:16px">
       <div class="panel"><header><h2>${icon("cpu")}Models, last 24 hours</h2></header>
         <div class="body flush">${o.usage.length ? `<table><thead><tr><th>Provider / model</th><th>OK</th><th>Failed</th><th>Avg</th></tr></thead><tbody>${o.usage.map((u) => `
-          <tr><td><div class="row" style="gap:10px">${logo(u.kind)}<div><b>${esc(u.provider)}</b><div class="muted small mono">${esc(u.model)}</div></div></div></td><td class="mono">${u.ok}</td>
+          <tr><td><div class="row" style="gap:10px;flex-wrap:nowrap">${logo(u.kind)}<div><b>${esc(u.provider)}</b><div class="muted small mono">${esc(u.model)}</div></div></div></td><td class="mono">${u.ok}</td>
           <td class="mono" style="color:${u.failed ? "var(--bad)" : "inherit"}">${u.failed}</td><td class="mono">${(u.avg_ms / 1000).toFixed(1)}s</td></tr>`).join("")}</tbody></table>`
           : `<div class="empty">${icon("cpu")}No model calls yet.</div>`}</div></div>
       <div class="panel"><header><h2>${icon("alert")}Recent warnings</h2><a href="#/logs" class="small">all logs</a></header>
@@ -270,7 +314,7 @@ function botForm(b, isNew) {
   };
   if (!isNew) $("#del").onclick = async () => {
     if (!confirm(`Delete ${b.name}? Its conversations go too. This can't be undone.`)) return;
-    await api("DELETE", `/api/bots/${b.id}`); toast("deleted"); location.hash = "#/bots";
+    await api("DELETE", `/api/bots/${b.id}`); toast("deleted"); resetUnsaved(); location.hash = "#/bots";
   };
 }
 
@@ -407,7 +451,7 @@ async function botConversations(b) {
 // ---- providers ----
 async function pageProviders() {
   topbar("Providers", "Where the AI comes from: cloud APIs, or Ollama on your own machine. Add several keys and they take over from each other.",
-    `<button class="primary" id="addp">${icon("plus")}Add provider</button>`);
+    `<span class="picker-wrap"><button class="primary" id="addp" aria-haspopup="true">${icon("plus")}Add provider</button></span>`);
   const ps = await api("GET", "/api/providers");
   const kinds = META.kinds;
   const card = (p) => `<form class="card" data-id="${p.id || ""}">
@@ -462,11 +506,23 @@ async function pageProviders() {
   };
   const wireKeys = (form) => $$(".keys .rm", form).forEach((b) => b.onclick = () => { b.closest(".item").remove(); });
   render(ps);
-  $("#addp").onclick = () => {
+  // Add provider: pick what kind first, then its card shows up, filled in for that kind
+  const KIND_NOTES = { openai: "GPT models, with an API key", gemini: "Gemini models, with an API key", anthropic: "Claude models, with an API key",
+    openrouter: "hundreds of models behind one key", ollama: "models running on your own machine", compatible: "anything that speaks the OpenAI API" };
+  const add = (kind) => {
     const pl = $("#pl");
-    const html = card({ name: "Ollama (local)", kind: "ollama", base_url: "", keys: [], enabled: true, extra: {} });
+    const html = card({ name: (kinds[kind] || {}).label || kind, kind, base_url: "", keys: [], enabled: true, extra: {} });
     if (pl) { pl.insertAdjacentHTML("afterbegin", html); wire(pl.firstElementChild); }
     else { $("#page").innerHTML = `<div class="grid g2" id="pl">${html}</div>`; wire($("#pl form")); }
+    $("#pl form [name=name]").focus();
+  };
+  $("#addp").onclick = (e) => {
+    e.stopPropagation();
+    const open = $(".picker");
+    if (open) { open.remove(); return; }
+    $(".picker-wrap").insertAdjacentHTML("beforeend", `<div class="picker" role="menu">${Object.entries(kinds).map(([k, v]) =>
+      `<button type="button" role="menuitem" data-kind="${esc(k)}">${logo(k)}<span><b>${esc(v.label)}</b><small>${esc(KIND_NOTES[k] || "")}</small></span></button>`).join("")}</div>`);
+    $$(".picker [data-kind]").forEach((b) => b.onclick = () => { $(".picker").remove(); add(b.dataset.kind); });
   };
 }
 const keyRow = (k, i) => `<div class="item"><span class="n">${i + 1}</span><input class="secret" value="${esc(k)}" placeholder="key (empty for Ollama)" autocomplete="off"><button type="button" class="ghost rm" title="remove">${icon("x")}</button></div>`;
@@ -639,7 +695,7 @@ async function pageSettings() {
       ${field("From address", "email.from", s["email.from"], { placeholder: "Sibyl <bot@example.com>" })}
       ${field("Allowed recipients", "email.allowed", s["email.allowed"], { placeholder: "anyone", hint: "Addresses or @domains, comma separated. Empty: anyone." })}
       <div>${toggle("Owner only", "email.owner_only", s["email.owner_only"], "Only a bot's owner can make it send email.")}</div>
-      <div class="row" style="align-items:end"><input id="tto" placeholder="test@example.com" style="flex:1"><button type="button" id="tmail">${icon("send")}Send test</button></div>
+      <div class="row" style="align-items:end"><input id="tto" data-nodirty placeholder="test@example.com" style="flex:1"><button type="button" id="tmail">${icon("send")}Send test</button></div>
     </div></fieldset>
     <fieldset><legend>${icon("download")}Updates</legend><div class="grid g3">
       <div>${toggle("Check for updates", "updates.check", s["updates.check"], "Asks GitHub for the newest commit. Each bot DMs its owner once per new version.")}</div>
@@ -665,7 +721,7 @@ async function pageSettings() {
   // the test uses what's in the form, so it saves first
   $("#tmail").onclick = async () => {
     const b = $("#tmail"); b.disabled = true;
-    try { await api("PUT", "/api/settings", collect($("#sf"))); await api("POST", "/api/email/test", { to: $("#tto").value }); toast("saved, and the test email is sent"); }
+    try { await api("PUT", "/api/settings", collect($("#sf"))); markSaved($("#sf")); await api("POST", "/api/email/test", { to: $("#tto").value }); toast("saved, and the test email is sent"); }
     catch (e) { fail(e); } finally { b.disabled = false; }
   };
   // each security setting has its usual port; picking one fills it in
