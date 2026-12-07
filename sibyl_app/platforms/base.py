@@ -3,12 +3,15 @@ messages with typing in between. A platform subclass only has to connect and imp
 import asyncio
 import logging
 import random
+import time
 
 from .. import plugins, style
 from ..brain import Brain, Turn, user_scope
 from ..version import credits_text
 
 log = logging.getLogger("sibyl.bot")
+
+LOOP_LIMIT, LOOP_WINDOW = 4, 120
 
 COMMANDS = {
     "help": "what this bot can do",
@@ -63,6 +66,7 @@ class BotBase:
         self.user_id = ""
         self.user_name = ""
         self.locks = {}
+        self.recent = {}  # (scope, author) -> times it answered them, for the loop guard
 
     @property
     def ai(self):
@@ -177,7 +181,26 @@ class BotBase:
         return True
 
     # ---- answering ----
+    def looping(self, turn, limit=LOOP_LIMIT, window=LOOP_WINDOW):
+        """True when it has answered this person in this channel `limit` times in `window` seconds: usually another AI
+        (some are plain user accounts, not flagged as bots) and the two would talk forever. The owner never counts."""
+        if turn.is_owner:
+            return False
+        now = time.monotonic()
+        key = (turn.scope, str(turn.author_id))
+        times = [t for t in self.recent.get(key, []) if now - t < window]
+        if len(times) >= limit:
+            self.recent[key] = times
+            return True
+        self.recent[key] = times + [now]
+        if len(self.recent) > 2000:
+            self.recent = {k: v for k, v in self.recent.items() if v and now - v[-1] < window}
+        return False
+
     async def answer_turn(self, turn, ctx=None):
+        if ctx is None and self.looping(turn):
+            self.log.info("not answering %s in %s: answered them %d times in %ds already", turn.author_name, turn.scope, LOOP_LIMIT, LOOP_WINDOW)
+            return
         lock = self.locks.setdefault(turn.scope, asyncio.Lock())
         async with lock:  # one answer at a time per channel, so replies don't interleave
             try:

@@ -55,6 +55,10 @@ class TagTests(unittest.TestCase):
         self.assertEqual([t[:2] for t in tools.find(raw)], [("gif", "happy dance"), ("search", "weather edmonton")])
         self.assertEqual(tools.strip(raw), "sure")
 
+    def test_broken_tags_are_dropped(self):
+        raw = "[sibyl: related]\nok sure\n[ui: listbox -\nui: button - make one\ncheck this [link] out"
+        self.assertEqual(tools.strip(raw), "ok sure\ncheck this [link] out")
+
     def test_email_parse(self):
         self.assertEqual(mail.parse("a@b.co | hi | the body | with bar"), ("a@b.co", "hi", "the body | with bar"))
 
@@ -229,6 +233,14 @@ class BrainTests(unittest.TestCase):
         turn = Turn(bot=bot, scope="discord:9:9", text="what do you know", author_id="8", author_name="x", guild_id="9", owner_space=False)
         asyncio.run(bot.brain.respond(turn))
         self.assertNotIn("address", r.seen[0][0])
+
+    def test_loop_guard_stops_after_a_few_answers_but_not_for_the_owner(self):
+        s = temp_store()
+        bot = FakeBot(s, StubRouter([]))
+        other = Turn(bot=bot, scope="ember:x:1:2", text="hi", author_id="9", author_name="otherbot")
+        self.assertEqual([bot.looping(other) for _ in range(5)], [False, False, False, False, True])
+        owner = Turn(bot=bot, scope="ember:x:1:2", text="hi", author_id="42", author_name="nat")
+        self.assertFalse(any(bot.looping(owner) for _ in range(10)))
 
     def test_credits_command(self):
         s = temp_store()

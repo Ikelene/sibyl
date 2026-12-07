@@ -34,6 +34,7 @@ class EmberBot(GatewayBot):
         self.dms_url = e.get("dms_discovery_url") or ""
         self.multi = bool(e.get("multi_instance", True))
         self.runs = {}
+        self._gateways = {}  # discovery url -> the gateway it really names (hosts that redirect share one)
 
     def _connect(self, key, discovery, dm_only=False):
         label = (origin_of(discovery) or discovery).split("://")[-1]
@@ -54,6 +55,17 @@ class EmberBot(GatewayBot):
         else:
             await asyncio.Event().wait()
 
+    async def _gateway_of(self, s, discovery):
+        """the gateway a discovery URL ends up at. Ember hosts like e-<server>.nookara.cc redirect to chat.nookara.cc, and
+        one connection there already gets every server on it: a second would hear every message twice."""
+        if discovery not in self._gateways:
+            async with s.get(discovery) as r:
+                r.raise_for_status()
+                d = await r.json(content_type=None)
+            ep = d.get("endpoints") or d
+            self._gateways[discovery] = (ep.get("gateway") or str(r.url)).rstrip("/")
+        return self._gateways[discovery]
+
     async def _watch_installs(self):
         primary = origin_of(self.primary_url)
         headers = {"Authorization": f"Bot {self.row['token']}", "User-Agent": "Sibyl/2.0"}
@@ -63,9 +75,20 @@ class EmberBot(GatewayBot):
                     async with s.get(INSTALLS_URL) as r:
                         data = await r.json(content_type=None) if r.status == 200 else {}
                     wanted = []
+                    seen = {await self._gateway_of(s, self.primary_url)}
                     for i in data.get("instances") or []:
                         o = origin_of((i or {}).get("origin") or (i or {}).get("url") or "")
-                        if o and o != primary and o not in wanted:
+                        if not o or o == primary or o in wanted:
+                            continue
+                        try:
+                            gw = await self._gateway_of(s, o + "/bot/discovery")
+                        except Exception as e:  # noqa: BLE001
+                            if o in self.conns:
+                                wanted.append(o)  # can't check right now: keep what's running
+                            self.log.debug("discovery for %s failed: %s", o, e)
+                            continue
+                        if gw not in seen:
+                            seen.add(gw)
                             wanted.append(o)
                     for o in wanted:
                         if o not in self.conns or self.runs[o].done():
