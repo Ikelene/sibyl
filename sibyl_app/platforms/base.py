@@ -6,7 +6,7 @@ import random
 import time
 
 from .. import plugins, style
-from ..brain import Brain, Turn, user_scope
+from ..brain import Brain, Steps, Turn, user_scope
 from ..version import credits_text
 
 log = logging.getLogger("sibyl.bot")
@@ -204,8 +204,9 @@ class BotBase:
         lock = self.locks.setdefault(turn.scope, asyncio.Lock())
         async with lock:  # one answer at a time per channel, so replies don't interleave
             try:
+                steps = Steps(self, turn) if ctx is None and self.ai["features"].get("verbose") else None
                 async with self.typing(turn):
-                    reply = await self.brain.respond(turn)
+                    reply = await self.brain.respond(turn, steps)
             except Exception as e:  # noqa: BLE001
                 self.log.exception("answering %s failed", turn.author_name)
                 msg = "my brain isn't answering right now, try again in a bit" if "chain" in str(e) else "something went wrong on my side"
@@ -257,7 +258,12 @@ class BotBase:
         raise NotImplementedError
 
     async def send_text(self, turn, text):
+        """send a message; return something edit_text can use to change it later (or None)"""
         raise NotImplementedError
+
+    async def edit_text(self, turn, handle, text):
+        """change a message send_text sent. Platforms that can't, or a lost handle: the new text goes out as a new message."""
+        await self.send_text(turn, text)
 
     async def send_ui(self, turn, text, entry, ctx=None):
         await self.send_text(turn, text)  # platforms without dynamic UI just send the words

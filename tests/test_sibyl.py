@@ -201,6 +201,10 @@ class FakeBot(BotBase):
 
     async def send_text(self, turn, text):
         self.sent.append(text)
+        return len(self.sent) - 1
+
+    async def edit_text(self, turn, handle, text):
+        self.sent[handle] = text
 
 
 class StubRouter:
@@ -226,6 +230,20 @@ class BrainTests(unittest.TestCase):
         self.assertEqual([m["text"] for m in s.memories(None, "user:discord:7")], ["likes tea"])
         hist = s.history(bot.row["id"], "discord:1:2", 10)
         self.assertEqual([h["role"] for h in hist], ["user", "assistant"])
+
+    def test_show_its_work_sends_status_lines_and_edits_them(self):
+        from unittest import mock
+        s = temp_store()
+        s.save_ai({"style": {"typing_min": 0, "typing_max": 0}, "features": {"web": True, "verbose": True}})
+        r = StubRouter(["let me check\n[search: weather]", "sunny all day\n[remember: likes sun]"])
+        bot = FakeBot(s, r)
+        found = [{"title": "t", "url": "http://x", "snippet": "s"}]
+        with mock.patch("sibyl_app.brain.web.search", mock.AsyncMock(return_value=found)):
+            asyncio.run(bot.answer_turn(Turn(bot=bot, scope="discord:1:2", text="weather?", author_id="42", author_name="nat",
+                                             guild_id="1", owner_space=True)))
+        self.assertEqual(bot.sent, ["let me check", "*searched the web: weather (1 result)*", "sunny all day", "*remembered: likes sun*"])
+        hist = s.history(bot.row["id"], "discord:1:2", 10)
+        self.assertEqual(hist[-1]["content"], "let me check\nsunny all day")
 
     def test_features_use_their_own_chains(self):
         from unittest import mock

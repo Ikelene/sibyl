@@ -88,6 +88,7 @@ AI_DEFAULTS = {
         "web": False,
         "email": False,
         "images": True,
+        "verbose": False,      # show its work: each tool it runs gets a line in chat, edited when it finishes
     },
     "plugins": "",            # comma-separated plugin names from plugins/
 }

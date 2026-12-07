@@ -135,7 +135,12 @@ class DiscordBot(BotBase):
     async def send_text(self, turn, text):
         message = turn.extra.get("message")
         channel = message.channel if message else self.client.get_channel(int(turn.channel_id))
-        await channel.send(text[:2000])
+        return await channel.send(text[:2000])
+
+    async def edit_text(self, turn, handle, text):
+        if handle is None:
+            return await self.send_text(turn, text)
+        await handle.edit(content=text[:2000])
 
     async def dm_owner(self, text):
         user = await self.client.fetch_user(int(self.row["owner_id"]))

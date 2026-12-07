@@ -290,7 +290,13 @@ class GatewayBot(BotBase):
         return _Typing(conn, turn.channel_id) if conn else NullTyping()
 
     async def send_text(self, turn, text):
-        await turn.extra["conn"].send(turn.channel_id, text)
+        return await turn.extra["conn"].send(turn.channel_id, text)
+
+    async def edit_text(self, turn, handle, text):
+        mid = (handle or {}).get("id")
+        if not mid:
+            return await self.send_text(turn, text)
+        await turn.extra["conn"].req("PATCH", f"/channels/{turn.channel_id}/messages/{mid}", json={"content": text[:4000]})
 
     async def owner_dm_conn(self):
         return next(iter(self.conns.values()), None)

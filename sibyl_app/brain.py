@@ -1,5 +1,6 @@
 """The part that thinks, shared by every platform: build the prompt, ask the model chain, run the tools it asks for, and turn
 the answer into messages (plus a gif and a dynamic UI when it wants them)."""
+import asyncio
 import datetime
 import logging
 import random
@@ -45,6 +46,59 @@ class Reply:
     ui: dict = None
     meta: dict = field(default_factory=dict)
     notes: list = field(default_factory=list)  # what tools did, for the log
+
+
+class Steps:
+    """'show its work': what the AI says and does goes out as it happens. Text it writes is sent at once, each tool gets
+    a status line ("searching the web: ...") that is edited when the tool finishes, and whatever it says next goes under
+    that. Platforms that can't edit a message send the finished line as a new one."""
+
+    def __init__(self, bot, turn):
+        self.bot, self.turn = bot, turn
+        self.spoken = []
+
+    async def say(self, text):
+        st = self.bot.ai["style"]
+        for m in style.messages(text, st):
+            if self.spoken and st.get("enabled"):
+                async with self.bot.typing(self.turn):
+                    await asyncio.sleep(style.typing_delay(st, m))
+            await self.bot.send_text(self.turn, m)
+            self.spoken.append(m)
+
+    async def start(self, label):
+        try:
+            return await self.bot.send_text(self.turn, f"*{label}...*")
+        except Exception as e:  # noqa: BLE001 - a status line is never worth failing the answer over
+            log.debug("status line failed: %s", e)
+
+    async def done(self, handle, label):
+        try:
+            await self.bot.edit_text(self.turn, handle, f"*{label}*")
+        except Exception as e:  # noqa: BLE001
+            log.debug("status edit failed: %s", e)
+
+
+class _NoSteps:
+    """the quiet default: tools run without a word"""
+    spoken = ()
+
+    async def say(self, text):
+        pass
+
+    async def start(self, label):
+        return None
+
+    async def done(self, handle, label):
+        pass
+
+
+QUIET = _NoSteps()
+
+
+def _short(text, n=80):
+    text = re.sub(r"\s+", " ", str(text or "")).strip()
+    return text if len(text) <= n else text[:n - 3] + "..."
 
 
 def user_scope(turn):
@@ -154,25 +208,30 @@ class Brain:
         return msgs
 
     # ---- tools ----
-    async def run_lookups(self, turn, found, reply):
+    async def run_lookups(self, turn, found, reply, steps=QUIET):
         """search + browse tags -> one block of results for the next round"""
         out = []
         searx = self.store.get("web.search_url") or ""
         for name, value, _, _ in found:
+            what = "searching the web" if name == "search" else "reading"
+            line = await steps.start(f"{what}: {_short(value)}")
             try:
                 if name == "search":
                     results = await web.search(value, searx)
                     out.append(f"[SEARCH RESULTS for '{value}']:\n" + ("\n".join(f"- {r['title']} <{r['url']}>: {r['snippet']}" for r in results) or "nothing found"))
                     reply.notes.append(f"searched: {value}")
+                    await steps.done(line, f"searched the web: {_short(value)} ({len(results)} result{'' if len(results) == 1 else 's'})")
                 elif name == "browse":
                     title, text = await web.browse(value)
                     out.append(f"[PAGE {value} - {title}]:\n{text}")
                     reply.notes.append(f"read: {value}")
+                    await steps.done(line, f"read: {_short(title or value)}")
             except Exception as e:  # noqa: BLE001
                 out.append(f"[{name.upper()} FAILED for '{value}']: {e}")
+                await steps.done(line, f"{what} failed: {_short(e)}")
         return "\n\n".join(out)
 
-    async def run_actions(self, turn, raw, reply):
+    async def run_actions(self, turn, raw, reply, steps=QUIET):
         """email / remember / forget tags: do them, return what to tell the chat"""
         notes = []
         settings = self.store.settings()
@@ -183,6 +242,7 @@ class Brain:
                     notes.append("(only my owner can have me send email)")
                     continue
                 to, subject, body = mail.parse(value)
+                line = await steps.start(f"sending an email to {to}")
                 if self.config.get("email_chain"):
                     try:
                         subject, body, meta = await self.write_email(turn, to, subject, body)
@@ -193,18 +253,29 @@ class Brain:
                     await mail.send(settings, to, subject, body)
                     reply.notes.append(f"emailed {to}")
                     log.info("sent an email to %s for %s", to, turn.author_name, extra={"bot": bid})
+                    await steps.done(line, f"emailed {to}: {_short(subject, 60)}")
                 except Exception as e:  # noqa: BLE001
                     notes.append(f"(the email didn't go out: {e})")
+                    await steps.done(line, f"the email to {to} didn't go out")
             elif name == "remember" and self.memories_ok(turn) and value:
+                line = await steps.start(f"remembering: {_short(value)}")
                 self.store.add_memory(None, user_scope(turn), value[:500], subject=turn.author_name)
                 reply.notes.append(f"remembered: {value[:80]}")
+                await steps.done(line, f"remembered: {_short(value)}")
             elif name == "forget" and self.memories_ok(turn) and value:
-                for m in self.store.memories(bid, user_scope(turn), search=value[:100], limit=3):
+                line = await steps.start(f"forgetting: {_short(value)}")
+                gone = self.store.memories(bid, user_scope(turn), search=value[:100], limit=3)
+                for m in gone:
                     self.store.delete_memory(m["id"])
+                await steps.done(line, f"forgot {len(gone)} {'memory' if len(gone) == 1 else 'memories'}")
         return notes
 
     # ---- the whole thing ----
-    async def respond(self, turn):
+    async def respond(self, turn, steps=None):
+        """the answer to one message. With `steps` (show its work), text and tool status lines go out while it works,
+        and the Reply only carries what's left to send: the UI and the GIF."""
+        verbose = steps is not None
+        steps = steps or QUIET
         plugins.call(self.bot.plugins, "before", turn)
         f = self.config["features"]
         wants_gif = f.get("gifs") and self.gifs.available() and (gifs.asked(turn.text) or random.random() < float(f.get("gif_chance") or 0))
@@ -220,30 +291,38 @@ class Brain:
             lookups = [t for t in tools.find(raw) if t[0] in ("search", "browse")] if f.get("web") else []
             if not lookups:
                 break
-            results = await self.run_lookups(turn, lookups[:3], reply)
+            await steps.say(tools.strip(raw))  # what it said before looking things up goes out first
+            results = await self.run_lookups(turn, lookups[:3], reply, steps)
             chain = self.feature_chain("web", chain)  # the answer built on the results comes from the web model
             messages = messages + [{"role": "assistant", "content": raw},
                                    {"role": "user", "content": results + "\n\nnow answer the chat, using what you found. no more searches unless you must."}]
-        notes = await self.run_actions(turn, raw, reply)
+        text = tools.strip(raw)
+        found = tools.find(raw)
+        ui_tag = next((v for n, v, _, _ in found if n == "ui"), None) if f.get("ui") and self.ui else None
+        await steps.say(text)  # show its work: its words first, then the tools it runs under them
+        notes = await self.run_actions(turn, raw, reply, steps)
 
         # gif + ui tags
-        found = tools.find(raw)
         gif_tag = next((v for n, v, _, _ in found if n == "gif"), None)
         if f.get("gifs") and self.gifs.available() and (gif_tag is not None or (wants_gif and gifs.asked(turn.text))):
             reply.gif = await self.gifs.find(gif_tag or turn.text) or ""
-        ui_tag = next((v for n, v, _, _ in found if n == "ui"), None)
-        if f.get("ui") and self.ui and ui_tag:
+        if ui_tag:
+            line = await steps.start(f"building: {_short(ui_tag)}")
             reply.ui = await self.ui.build(ui_tag, turn.text)
+            await steps.done(line, "built it" if reply.ui else "couldn't build that")
 
-        text = tools.strip(raw)
-        reply.messages = style.messages(text, self.config["style"]) + notes
-        if not reply.messages and not reply.gif and not reply.ui:
+        if verbose:
+            await steps.say("\n".join(notes))
+            reply.messages = []  # all said already; the UI and GIF still go out from deliver
+        else:
+            reply.messages = style.messages(text, self.config["style"]) + notes
+        if not reply.messages and not reply.gif and not reply.ui and not steps.spoken:
             reply.messages = ["..."]
         plugins.call(self.bot.plugins, "after", turn, reply)
 
         # history keeps what was said, with the gif / ui as tags so the model knows it sent them
         self.store.add_history(self.bot.row["id"], turn.scope, "user", turn.text + (" (sent a picture)" if turn.images else ""), turn.author_name)
-        said = "\n".join(reply.messages)
+        said = "\n".join(list(steps.spoken) + reply.messages)
         if reply.gif:
             said += f"\n[gif: {gif_tag or 'reaction'}]"
         if reply.ui:

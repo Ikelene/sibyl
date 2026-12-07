@@ -1,5 +1,6 @@
 // Lucide icons (ISC licence, lucide.dev), inlined so the UI works offline. icon("name") -> <svg> markup.
 const ICONS = {
+  terminal: '<path d="M12 19h8"/><path d="m4 17 6-6-6-6"/>',
   eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
   dashboard: '<rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/>',
   bot: '<path d="M12 8V4H8"/><rect x="4" y="8" width="16" height="12"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',

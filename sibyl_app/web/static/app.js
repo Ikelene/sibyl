@@ -335,6 +335,8 @@ async function pageFeatures() {
   const model = (name, hint) => field("Model chain", `${name}_chain`, c[`${name}_chain`], { type: "select", options: chainOpts, hint });
   const card = (ico, title, body) => `<fieldset><legend>${icon(ico)}${title}</legend><div class="stack">${body}</div></fieldset>`;
   $("#page").innerHTML = `<form id="ff" class="stack"><div class="grid g2">
+    ${card("terminal", "Show its work", `
+      ${toggle("On", "features.verbose", f.verbose, "Every bot shows what it's doing as it happens: its message, then a line for each thing it runs (searching the web..., sending an email...) that changes to say it's done, then whatever it says next under that. Slash commands stay quiet.")}`)}
     ${card("brain", "Memories", `
       ${toggle("On", "features.memories", f.memories, "Remembers what people tell it, on every platform. Manage them on the Memories page.")}
       ${toggle("Everywhere", "features.memories_everywhere", f.memories_everywhere, "Off: memories are only used in your DMs and servers you own, so strangers can't fish for them.")}`)}
