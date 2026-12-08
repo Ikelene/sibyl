@@ -336,19 +336,9 @@ class BotBase:
 
     # ---- answering ----
     def looping(self, turn, limit=LOOP_LIMIT, window=LOOP_WINDOW):
-        """True when it has answered this person in this channel `limit` times in `window` seconds: usually another AI
-        (some are plain user accounts, not flagged as bots) and the two would talk forever. The owner never counts."""
-        if turn.is_owner:
-            return False
-        now = time.monotonic()
-        key = (turn.scope, str(turn.author_id))
-        times = [t for t in self.recent.get(key, []) if now - t < window]
-        if len(times) >= limit:
-            self.recent[key] = times
-            return True
-        self.recent[key] = times + [now]
-        if len(self.recent) > 2000:
-            self.recent = {k: v for k, v in self.recent.items() if v and now - v[-1] < window}
+        """Per-person answer limit — DISABLED 2026-12-08 at Nat's request: it was dropping people's mentions ("jarvis doesn't
+        come back"). It used to return True after answering someone `limit` times in `window` seconds, to stop two AIs talking
+        forever (some AIs are plain user accounts, not flagged as bots). Delete this early return to bring that guard back."""
         return False
 
     async def gate(self, turn, mentioned, replied, named):
