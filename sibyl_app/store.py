@@ -2,6 +2,7 @@
 
 Calls are synchronous and short. SQLite in WAL mode with one connection behind a lock is plenty for a chat bot, and it keeps
 the install free of a database server and of extra packages."""
+import copy
 import json
 import sqlite3
 import threading
@@ -163,8 +164,9 @@ AI_KEYS = set(AI_DEFAULTS) - {"name"}
 
 
 def merged(base, over):
-    """deep-merge two config dicts (over wins); keys only in `over` are kept"""
-    out = dict(base)
+    """deep-merge two config dicts (over wins); keys only in `over` are kept. Always a fresh copy: changing what comes back
+    never touches the defaults (that leaked one test's settings into every store made after it)"""
+    out = copy.deepcopy(base)
     for k, v in (over or {}).items():
         out[k] = merged(base[k], v) if isinstance(v, dict) and isinstance(base.get(k), dict) else v
     return out

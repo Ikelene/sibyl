@@ -38,3 +38,12 @@ class BingTests(unittest.TestCase):
         out = web._bing(page, 6)
         self.assertEqual(out[0], {"title": "Fox - Wikipedia", "url": real, "snippet": "A fox is a small canid."})
         self.assertEqual(out[1]["url"], "https://example.com/")
+
+
+class DefaultsTests(unittest.TestCase):
+    def test_changing_the_ai_never_touches_the_defaults(self):
+        from sibyl_app.store import AI_DEFAULTS
+        from tests.test_sibyl import temp_store
+        before = AI_DEFAULTS["features"]["autonomy"]
+        temp_store().ai()["features"]["autonomy"] = not before
+        self.assertEqual(AI_DEFAULTS["features"]["autonomy"], before)
