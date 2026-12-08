@@ -303,7 +303,7 @@ function botForm(b, isNew) {
       ${field("Ember DMs discovery URL", "config.ember.dms_discovery_url", c.ember.dms_discovery_url, { hint: "Nookara's gateway, where bot DMs arrive. Empty: no DMs." })}
       ${toggle("Join every Ember install", "config.ember.multi_instance", c.ember.multi_instance, "Connects to every Ember server that installed the bot.")}
       ${field("Fluxer discovery URL", "config.fluxer.discovery_url", c.fluxer.discovery_url)}
-      ${toggle("Add its icons to every Fluxer server", "config.fluxer.emojis_everywhere", c.fluxer.emojis_everywhere !== false, "Fluxer bots can't use emojis from other servers, so it adds its function icons (sibyl_*) to each server where it has Manage Emojis. Off: only your own servers. Discord needs nothing: it uploads them once to the app.")}
+      ${field("Fluxer emoji server id", "config.fluxer.emoji_guild", c.fluxer.emoji_guild || "", { hint: "One community server for its function icons (sibyl_*). It adds them there (give it Manage Emojis) and uses that server's emojis in every server and DM. If Fluxer won't let it use them somewhere, status lines go out without icons. Empty: only your own servers, each its own. Discord needs nothing: it uploads them once to the app." })}
     </div></fieldset>
 
     <div class="row end">${isNew ? "" : `<button type="button" class="danger" id="del">${icon("trash")}Delete bot</button>`}

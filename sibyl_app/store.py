@@ -159,7 +159,7 @@ BOT_DEFAULTS = {
     "ember": {"discovery_url": "https://chat.nookara.cc/bot/discovery", "multi_instance": True,
               "dms_discovery_url": "https://nookara.cc/chat/api/discovery"},
     "fluxer": {"discovery_url": "https://fluxer.app/.well-known/fluxer",
-               "emojis_everywhere": True},  # add its function icons to every guild where it may (else only its owner's)
+               "emoji_guild": ""},  # the one server holding its function icons, used everywhere (empty: per guild, owner's only)
 }
 AI_KEYS = set(AI_DEFAULTS) - {"name"}
 

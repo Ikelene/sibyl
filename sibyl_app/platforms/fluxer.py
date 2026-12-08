@@ -27,21 +27,25 @@ class FluxerBot(GatewayBot):
         await conn.run()
         await asyncio.sleep(0)
 
-    # ---- status-line emojis. Fluxer lets bots add guild emojis, but other guilds' emojis need a premium account, so they
-    # are per guild: the bot uses any sibyl_* emojis a guild has, and adds the missing ones itself in every guild where it
-    # has Manage Emojis (or only its owner's own guilds, when the bot's "add icons everywhere" is off). Checked in the
+    # ---- status-line emojis. With an emoji server set on the bot's page, the bot adds its icons to that one server only
+    # and uses that server's emojis everywhere (other servers and DMs too). Without one, each guild is its own place: the
+    # bot uses any sibyl_* emojis a guild has and adds the missing ones only in its owner's own guilds. Checked in the
     # background on first need, then once a day.
+    def emoji_guild(self):
+        return str((self.config.get("fluxer") or {}).get("emoji_guild") or "").strip()
+
     def emoji_place(self, turn):
-        gid = getattr(turn, "guild_id", "")
+        gid = self.emoji_guild() or getattr(turn, "guild_id", "")
         return f"fluxer:{gid}" if gid else ""
 
     def emoji_for(self, kind, turn=None, moving=False):
         place = self.emoji_place(turn) if kind else ""
         if place and place not in self._emoji_checking:
             last = self.store.pref(self.row["id"], "emojis:" + place, "checked") or 0
-            if time.time() - float(last) > EMOJI_RECHECK and turn.extra.get("conn"):
+            conn = (turn.extra.get("conn") if turn is not None else None) or self.conns.get("primary")
+            if time.time() - float(last) > EMOJI_RECHECK and conn:
                 self._emoji_checking.add(place)
-                self.spawn(self.check_emojis(turn.extra["conn"], turn.guild_id))
+                self.spawn(self.check_emojis(conn, place.split(":", 1)[1]))
         return super().emoji_for(kind, turn, moving)
 
     async def check_emojis(self, conn, guild_id):
@@ -51,10 +55,12 @@ class FluxerBot(GatewayBot):
         async def request(method, path, body):
             return await conn.req(method, path, **({} if body is None else {"json": body}))
         try:
-            g = await conn.guild(guild_id)
-            mine = g["owner_id"] == str(self.row.get("owner_id") or "")
-            everywhere = (self.config.get("fluxer") or {}).get("emojis_everywhere", True)
-            ids = await emojis.sync(request, f"/guilds/{guild_id}/emojis", create=mine or everywhere)
+            if guild_id == self.emoji_guild():
+                create = True
+            else:
+                g = await conn.guild(guild_id)
+                create = g["owner_id"] == str(self.row.get("owner_id") or "")
+            ids = await emojis.sync(request, f"/guilds/{guild_id}/emojis", create=create)
         except Exception as e:  # noqa: BLE001 - no icons in this guild then
             self.log.info("couldn't check the emojis of guild %s: %s", guild_id, e)
             return
@@ -65,8 +71,8 @@ class FluxerBot(GatewayBot):
             self.log.info("guild %s has %d of %d status-line emojis", guild_id, len(ids), len(emojis.names()))
 
     def emoji_help(self):
-        if (self.config.get("fluxer") or {}).get("emojis_everywhere", True):
-            return ("i add them myself when i have Manage Emojis here: give me that and i'll do it within a day. or a server "
-                    "manager can add the PNGs from Sibyl's assets/emoji folder (keep their names).")
+        if self.emoji_guild():
+            return ("my icons live in one emoji server, set on my page in the panel. i need Manage Emojis there to add them, "
+                    "and Fluxer may not let a bot use them in other servers without premium.")
         return ("i add them myself in my owner's own guilds when i have Manage Emojis. elsewhere a server manager can add the PNGs "
                 "from Sibyl's assets/emoji folder (keep their names) and i'll find them within a day.")

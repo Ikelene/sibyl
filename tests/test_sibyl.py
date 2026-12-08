@@ -546,7 +546,7 @@ class EmojiTests(unittest.TestCase):
         from sibyl_app.platforms.fluxer import FluxerBot
         s = temp_store()
         bot = FluxerBot(s.bot(s.save_bot({"name": "S", "platform": "fluxer", "token": "t", "owner_id": "42",
-                                          "config": {"fluxer": {"emojis_everywhere": False}}})), s, StubRouter([]))
+                                          "config": {}})), s, StubRouter([]))
 
         class Conn:
             def __init__(self):
@@ -570,21 +570,35 @@ class EmojiTests(unittest.TestCase):
         t = Turn(bot=bot, scope="fluxer:x:mine:1", text="", author_id="1", author_name="a", guild_id="mine", extra={"conn": conn})
         self.assertEqual(bot.emoji_for("done", t), "<:sibyl_done:9sibyl_done>")  # checked today: no new check spawned
 
-    def test_fluxer_adds_emojis_everywhere_by_default(self):
+    def test_fluxer_uses_one_emoji_server_everywhere(self):
         from sibyl_app import emojis
         from sibyl_app.platforms.fluxer import FluxerBot
         s = temp_store()
-        bot = FluxerBot(s.bot(s.save_bot({"name": "S", "platform": "fluxer", "token": "t", "owner_id": "42", "config": {}})), s, StubRouter([]))
+        bot = FluxerBot(s.bot(s.save_bot({"name": "S", "platform": "fluxer", "token": "t", "owner_id": "42",
+                                          "config": {"fluxer": {"emoji_guild": "hub"}}})), s, StubRouter([]))
 
         class Conn:
+            def __init__(self):
+                self.calls = []
+
             async def guild(self, gid):
-                return {"owner_id": "8"}
+                return {"owner_id": "8"}  # not the owner's, still gets them: it is the emoji server
 
             async def req(self, method, path, json=None):
+                self.calls.append((method, path))
                 return [] if method == "GET" else {"id": "9" + json["name"]}
-        asyncio.run(bot.check_emojis(Conn(), "theirs"))
-        self.assertEqual(len(s.emojis(bot.row["id"], "fluxer:theirs")), len(emojis.names()))
-
+        conn = Conn()
+        asyncio.run(bot.check_emojis(conn, "hub"))
+        self.assertTrue(all(path == "/guilds/hub/emojis" for _, path in conn.calls))
+        self.assertEqual(len(s.emojis(bot.row["id"], "fluxer:hub")), len(emojis.names()))
+        other = Turn(bot=bot, scope="fluxer:x:other:1", text="", author_id="1", author_name="a", guild_id="other",
+                     extra={"conn": conn})
+        dm = Turn(bot=bot, scope="fluxer:dm:1", text="", author_id="1", author_name="a", guild_id="", extra={"conn": conn})
+        self.assertEqual(bot.emoji_place(other), "fluxer:hub")
+        self.assertEqual(bot.emoji_place(dm), "fluxer:hub")
+        self.assertEqual(bot.emoji_for("done", other), "<:sibyl_done:9sibyl_done>")
+        self.assertEqual(bot.emoji_for("done", dm), "<:sibyl_done:9sibyl_done>")
+        self.assertFalse(any("/guilds/other" in path for _, path in conn.calls))
 
 class InboxTests(unittest.TestCase):
     """reading mail: read only (PEEK), owner only by default, and what an email says is data"""
