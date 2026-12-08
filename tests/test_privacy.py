@@ -25,3 +25,16 @@ class PrivacyTests(unittest.TestCase):
     def test_owner_list(self):
         out = privacy.clean("she lives at 12 Example Street, ok", "12 example street\nab")
         self.assertEqual(out, f"she lives at {privacy.BLOCKED}, ok")  # 'ab' is too short to be used
+
+
+class BingTests(unittest.TestCase):
+    def test_parse_and_unwrap_links(self):
+        import base64
+        from sibyl_app.tools import web
+        real = "https://en.wikipedia.org/wiki/Fox"
+        ck = "https://www.bing.com/ck/a?!&amp;&amp;p=x&amp;u=a1" + base64.urlsafe_b64encode(real.encode()).decode().rstrip("=") + "&amp;ntb=1"
+        page = ('<li class="b_algo"><h2><a href="' + ck + '">Fox - <b>Wikipedia</b></a></h2><p class="b_x">A fox is a small canid.</p></li>'
+                '<li class="b_algo"><h2><a href="https://example.com/">Example</a></h2></li>')
+        out = web._bing(page, 6)
+        self.assertEqual(out[0], {"title": "Fox - Wikipedia", "url": real, "snippet": "A fox is a small canid."})
+        self.assertEqual(out[1]["url"], "https://example.com/")
