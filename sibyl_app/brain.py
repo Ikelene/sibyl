@@ -166,6 +166,9 @@ the whole Playwright sync API works, so act like a person when a page needs it:
 - waiting: page.wait_for_timeout(1500) (a pause), page.wait_for_selector(sel), page.wait_for_load_state("networkidle"),
   with page.expect_response(lambda r: "/api/" in r.url) as resp: page.click(sel)   -> then print(resp.value.status, resp.value.text()[:300])
 - anything else: page.evaluate("js"), page.locator(sel).count(), page.get_by_role("button", name="Sign").click()
+forms often reject a submit that comes too fast (a time-stamped form token or a bot check says "expired" or just times out):
+after the page loads, wait 5-8 seconds (page.wait_for_timeout(6000)), click into each field and page.type() it, pause a moment,
+then submit.
 a run gets about 90 seconds and every run is a new browser (no cookies from the last one), so do the whole job in one script.
 CHECK YOUR WORK before you say it's done: after submitting a form, wait, then print what the page shows (an error, a thank-you,
 your entry in a list) or the response's status, and shot() it. if it didn't work, say so and say why (an error message, a captcha,
