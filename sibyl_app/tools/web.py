@@ -36,9 +36,9 @@ async def search(query, searx_url="", n=6):
     query = query.strip()[:300]
     if not query:
         return []
-    # your own SearXNG on the LAN is reached directly (the tunnel only goes to the internet)
-    local = bool(searx_url) and not await asyncio.to_thread(_public, urlparse(searx_url).hostname or "")
-    async with session(bind=not local) as s:
+    # searches skip the VPN: the search engine isn't chosen by anyone in the chat (so it learns nothing worth hiding), and
+    # DuckDuckGo answers datacenter addresses like the VPS's with a captcha. Pages someone points it at go through browse.
+    async with session(bind=False) as s:
         if searx_url:
             async with s.get(searx_url.rstrip("/") + "/search", params={"q": query, "format": "json"}) as r:
                 data = await r.json(content_type=None)

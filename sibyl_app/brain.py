@@ -7,7 +7,7 @@ import random
 import re
 from dataclasses import dataclass, field
 
-from . import CREATOR, NAME, REPO_URL, autonomy, computer, forge, plugins, style, tools
+from . import CREATOR, NAME, REPO_URL, autonomy, computer, forge, plugins, privacy, style, tools
 from .tools import email as mail
 from .tools import gifs, ui, web
 
@@ -610,8 +610,14 @@ class Brain:
         raw = ""
         computing = bool(f.get("computer"))
         rounds = MAX_COMPUTER_ROUNDS if computing else MAX_TOOL_ROUNDS
+        try:
+            await privacy.refresh()
+        except Exception as e:  # noqa: BLE001 - the extra wall; never a reason not to answer
+            log.warning("couldn't look up the address to hide: %s", e)
+        hide = self.store.get("privacy.redact") or ""
         for n in range(rounds + 1):
             raw, reply.meta = await self.router.ask(chain, system, messages, bot_id=self.bot.row["id"], is_owner=turn.is_owner)
+            raw = privacy.clean(raw, hide)  # nothing it says can carry the owner's address, however it got it
             found = tools.find(raw)
             reading = self.inbox_ok(turn)
             lookups = [t for t in found if (t[0] in ("search", "browse") and f.get("web")) or (t[0] in ("inbox", "mail") and reading)]
@@ -630,8 +636,9 @@ class Brain:
                 chain = self.feature_chain("computer", chain)  # a strong model can take over once it starts building
             tail = "now carry on: more steps if you need them, or tell the chat what you did and found." if actions \
                 else "now answer the chat, using what you found. no more searches unless you must."
+            seen = privacy.clean("\n\n".join(results), hide)  # what tools bring back is cleaned before the model reads it
             messages = messages + [{"role": "assistant", "content": raw},
-                                   {"role": "user", "content": "\n\n".join(results) + "\n\n" + tail}]
+                                   {"role": "user", "content": seen + "\n\n" + tail}]
         text = tools.strip(raw)
         found = tools.find(raw)
         ui_tag = next((v for n, v, _, _ in found if n == "ui"), None) if f.get("ui") and self.ui else None

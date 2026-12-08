@@ -28,7 +28,9 @@ rules() {  # $1 = -C (check) / -I (insert) / -D (delete)
   iptables $op INPUT -i $BR -j REJECT 2>/dev/null || return 1                 # nor to this machine itself (Sibyl's web UI, other bots)
   if [ -n "$EGRESS" ]; then
     iptables $op DOCKER-USER -i $BR ! -o $EGRESS -j REJECT 2>/dev/null || return 1   # the tunnel is the only way out
-    iptables -t mangle $op FORWARD -o $EGRESS -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || return 1
+    # TCP segments must fit the tunnel both ways (Chromium's big TLS hello hung every page without the -i one)
+    iptables -t mangle $op FORWARD -o $EGRESS -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1360 2>/dev/null || return 1
+    iptables -t mangle $op FORWARD -i $EGRESS -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss 1360 2>/dev/null || return 1
   fi
 }
 

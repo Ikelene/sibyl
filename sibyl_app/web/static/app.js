@@ -794,6 +794,9 @@ async function pageSettings() {
       ${secret("GitHub token", "computer.github_token", "A fine-grained token for the account it opens pull requests with (contents and pull requests write). It stays in Sibyl: it is never put into a sandbox.")}
       ${field("Repos it may open PRs on", "computer.github_allowed", s["computer.github_allowed"], { placeholder: "owner, owner/*, owner/repo", hint: "Comma separated. Empty: any repo the token can reach." })}
     </div></fieldset>
+    <fieldset><legend>${icon("shield")}Privacy</legend><div class="stack">
+      ${field("Never show", "privacy.redact", s["privacy.redact"], { type: "textarea", rows: 3, placeholder: "your street address, your real name...", hint: "One per line. Anything here, and this machine's own public IP (found by itself), is swapped for [content blocked by sandbox] in everything its tools bring back and everything it says." })}
+    </div></fieldset>
     <fieldset><legend>${icon("git")}Computer: its own git account</legend><div class="grid g2">
       ${field("Server", "forge.url", s["forge.url"], { placeholder: "https://git.example.com", hint: "A Forgejo or Gitea server. Its own repos go there ([push]), and it opens pull requests there, forking when it can't push." })}
       ${field("Username", "forge.user", s["forge.user"], { placeholder: "jarvis" })}
