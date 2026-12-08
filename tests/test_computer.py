@@ -219,6 +219,8 @@ class SitesTests(unittest.TestCase):
         self.assertTrue((root / "sites" / "x-1" / "index.html").exists())
         self.assertFalse((root / "sites" / "x-1" / "link").exists())
         self.assertEqual(s.url({"computer.host_domain": "sites.x.com"}, "x-1"), "https://x-1.sites.x.com/")
+        self.assertEqual(s.url({"computer.host_domain": "jarvis.x.com", "computer.host_style": "path"}, "x-1", "a.html"),
+                         "https://jarvis.x.com/x-1/a.html")
         with self.assertRaises(computer.ComputerError):
             s.url({}, "x-1")
 

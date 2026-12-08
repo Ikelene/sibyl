@@ -732,6 +732,7 @@ async function pageSettings() {
     <fieldset><legend>${icon("server")}Computer: sandbox and hosting</legend><div class="grid g3">
       ${field("Sandbox image", "computer.image", s["computer.image"], { hint: "Built from computer/Dockerfile. Containers run on the sibyl-sandbox network (deploy/sandbox-net.sh)." })}
       ${field("Hosting domain", "computer.host_domain", s["computer.host_domain"], { placeholder: "sites.example.com", hint: "Hosted things get name-abc123.<this domain>, needing a wildcard DNS record to the static host port. Empty: hosting is off." })}
+      ${field("Hosting addresses", "computer.host_style", s["computer.host_style"], { type: "select", options: [["subdomain", "name.<domain> (wildcard DNS)"], ["path", "<domain>/name/ (one hostname)"]], hint: "Path form needs only one DNS record and works with Cloudflare's free certificate." })}
       ${field("Hosting scheme", "computer.host_scheme", s["computer.host_scheme"], { type: "select", options: [["https", "https"], ["http", "http"]] })}
       ${field("Command time limit (s)", "computer.command_seconds", s["computer.command_seconds"], { type: "number", min: 5, max: 600 })}
       ${field("Idle until removed (min)", "computer.idle_minutes", s["computer.idle_minutes"], { type: "number", min: 1 })}

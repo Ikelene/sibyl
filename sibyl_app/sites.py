@@ -51,7 +51,9 @@ def make_app(root, get_domain):
         slug = site_for(request.host, domain)
         rel = request.match_info.get("tail", "")
         if not slug:  # path form: /<slug>/<path>
-            first, _, rest = rel.partition("/")
+            first, slash, rest = rel.partition("/")
+            if first and not slash and resolve(root, first, "") and request.method in ("GET", "HEAD"):
+                raise web.HTTPFound(f"/{first}/")  # /blog -> /blog/, so the site's relative links work
             slug, rel = first, rest
         f = resolve(root, slug, rel)
         if not f:

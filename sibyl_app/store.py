@@ -63,6 +63,7 @@ DEFAULT_SETTINGS = {
     "computer.github_allowed": "",  # owner, owner/*, or owner/repo, comma separated ('' = any repo the token can reach)
     "computer.host_domain": "",     # hosted sites live at <name>.<this domain>
     "computer.host_scheme": "https",
+    "computer.host_style": "subdomain",  # "path": <domain>/<name>/ (one hostname, no wildcard DNS or certificate needed)
     "computer.image": "sibyl-sandbox",
     "computer.command_seconds": 60,
     "computer.idle_minutes": 30,

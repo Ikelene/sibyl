@@ -456,6 +456,8 @@ class Sites:
         if not domain:
             raise ComputerError("hosting isn't set up: its owner has to set a hosting domain in Settings")
         scheme = "http" if cfg.get("computer.host_scheme") == "http" else "https"
+        if cfg.get("computer.host_style") == "path":
+            return f"{scheme}://{domain}/{slug}/{entry}"
         return f"{scheme}://{slug}.{domain}/{entry}"
 
 
