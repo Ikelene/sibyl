@@ -53,6 +53,15 @@ ICONS = {
     "computer_pr": (DARK, f'<circle cx="40" cy="36" r="10" {_stroke("#8FEAAE", 8)}/><circle cx="40" cy="92" r="10" {_stroke("#8FEAAE", 8)}/>'
                           f'<circle cx="88" cy="92" r="10" {_stroke("#8FEAAE", 8)}/><path d="M40 46V82" {_stroke("#8FEAAE", 8)}/>'
                           f'<path d="M62 36H88V82" {_stroke("#8FEAAE", 8)}/><path d="M72 24L60 36L72 48" {_stroke("#8FEAAE", 8)}/>'),
+    "computer_push": (DARK, f'<path d="M64 92V34" {G}/><path d="M42 56L64 34L86 56" {G}/><path d="M32 102H96" {G}/>'),
+    "computer_sites": (DARK, f'<rect x="28" y="28" width="72" height="72" {G}/><path d="M28 50H100" {G}/><path d="M52 50V100" {G}/>'),
+    "computer_unhost": (DARK, f'<rect x="30" y="24" width="68" height="28" {G}/><rect x="42" y="34" width="9" height="9" {GF}/>'
+                              f'<path d="M50 72L78 100M78 72L50 100" {_stroke("#8FEAAE", 11)}/>'),
+    "computer_browser": (DARK, f'<rect x="24" y="30" width="80" height="68" {G}/><path d="M24 50H104" {G}/>'
+                               f'<rect x="33" y="37" width="7" height="7" {GF}/><path d="M56 60L86 72L72 76L66 92Z" {GF}/>'),
+    "computer_attach": (DARK, f'<path d="M82 46V84A18 18 0 0 1 46 84V40A11 11 0 0 1 68 40V82A4 4 0 0 1 60 82V50" '
+                              f'{_stroke("#8FEAAE", 8).replace("square", "butt")}/>'),
+    "inbox": (SKY, f'<path d="M26 70L40 34H88L102 70V96H26Z" {W}/><path d="M26 70H50L56 82H72L78 70H102" {W}/>'),
     "working": (GREEN, '<path d="M24 64C40 36 88 36 104 64C88 92 40 92 24 64Z" fill="#FFFFFF"/>'
                        '<circle cx="64" cy="64" r="17" fill="#2FA65A"/><circle cx="64" cy="64" r="7" fill="#0E2A1A"/>'),
     "done": (GREEN, f'<path d="M34 66L54 86L96 42" {_stroke("#FFFFFF", 13)}/>'),
@@ -100,7 +109,8 @@ def contact():
             f".c{{width:{cell}px;height:130px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px}}"
             ".s{display:flex;align-items:center;gap:4px;font-size:15px}.s img{vertical-align:middle}b{font-weight:600;opacity:.7}</style>"
             f'<base href="{HERE.as_uri()}/">' + "".join(rows))
-    shoot(html, HERE / "contact.png", w + 16, 2 * (2 * 130 + 16))
+    lines = -(-len(names) // 8)
+    shoot(html, HERE / "contact.png", w + 16, 2 * (lines * 130 + 16))
 
 
 def main():

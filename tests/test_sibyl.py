@@ -545,7 +545,8 @@ class EmojiTests(unittest.TestCase):
         from sibyl_app import emojis
         from sibyl_app.platforms.fluxer import FluxerBot
         s = temp_store()
-        bot = FluxerBot(s.bot(s.save_bot({"name": "S", "platform": "fluxer", "token": "t", "owner_id": "42", "config": {}})), s, StubRouter([]))
+        bot = FluxerBot(s.bot(s.save_bot({"name": "S", "platform": "fluxer", "token": "t", "owner_id": "42",
+                                          "config": {"fluxer": {"emojis_everywhere": False}}})), s, StubRouter([]))
 
         class Conn:
             def __init__(self):
@@ -568,6 +569,21 @@ class EmojiTests(unittest.TestCase):
         self.assertIsNotNone(s.pref(bot.row["id"], "emojis:fluxer:mine", "checked"))
         t = Turn(bot=bot, scope="fluxer:x:mine:1", text="", author_id="1", author_name="a", guild_id="mine", extra={"conn": conn})
         self.assertEqual(bot.emoji_for("done", t), "<:sibyl_done:9sibyl_done>")  # checked today: no new check spawned
+
+    def test_fluxer_adds_emojis_everywhere_by_default(self):
+        from sibyl_app import emojis
+        from sibyl_app.platforms.fluxer import FluxerBot
+        s = temp_store()
+        bot = FluxerBot(s.bot(s.save_bot({"name": "S", "platform": "fluxer", "token": "t", "owner_id": "42", "config": {}})), s, StubRouter([]))
+
+        class Conn:
+            async def guild(self, gid):
+                return {"owner_id": "8"}
+
+            async def req(self, method, path, json=None):
+                return [] if method == "GET" else {"id": "9" + json["name"]}
+        asyncio.run(bot.check_emojis(Conn(), "theirs"))
+        self.assertEqual(len(s.emojis(bot.row["id"], "fluxer:theirs")), len(emojis.names()))
 
 
 class InboxTests(unittest.TestCase):

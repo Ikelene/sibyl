@@ -381,7 +381,7 @@ class Brain:
         searx = self.store.get("web.search_url") or ""
         for name, value, _, _ in found:
             what = {"search": "searching the web", "inbox": "checking email", "mail": "opening email"}.get(name, "reading")
-            line = await steps.start(f"{what}: {_short(value)}", kind="email" if name in ("inbox", "mail") else name)
+            line = await steps.start(f"{what}: {_short(value)}", kind="inbox" if name in ("inbox", "mail") else name)
             try:
                 if name == "inbox":
                     mails = await mail.inbox(self.store.settings(), value)

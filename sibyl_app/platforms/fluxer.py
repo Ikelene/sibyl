@@ -28,8 +28,9 @@ class FluxerBot(GatewayBot):
         await asyncio.sleep(0)
 
     # ---- status-line emojis. Fluxer lets bots add guild emojis, but other guilds' emojis need a premium account, so they
-    # are per guild: the bot uses any sibyl_* emojis a guild has, and adds the missing ones itself only in its owner's
-    # own guilds (with Manage Emojis). Checked in the background on first need, then once a day.
+    # are per guild: the bot uses any sibyl_* emojis a guild has, and adds the missing ones itself in every guild where it
+    # has Manage Emojis (or only its owner's own guilds, when the bot's "add icons everywhere" is off). Checked in the
+    # background on first need, then once a day.
     def emoji_place(self, turn):
         gid = getattr(turn, "guild_id", "")
         return f"fluxer:{gid}" if gid else ""
@@ -52,7 +53,8 @@ class FluxerBot(GatewayBot):
         try:
             g = await conn.guild(guild_id)
             mine = g["owner_id"] == str(self.row.get("owner_id") or "")
-            ids = await emojis.sync(request, f"/guilds/{guild_id}/emojis", create=mine)
+            everywhere = (self.config.get("fluxer") or {}).get("emojis_everywhere", True)
+            ids = await emojis.sync(request, f"/guilds/{guild_id}/emojis", create=mine or everywhere)
         except Exception as e:  # noqa: BLE001 - no icons in this guild then
             self.log.info("couldn't check the emojis of guild %s: %s", guild_id, e)
             return
@@ -63,5 +65,8 @@ class FluxerBot(GatewayBot):
             self.log.info("guild %s has %d of %d status-line emojis", guild_id, len(ids), len(emojis.names()))
 
     def emoji_help(self):
+        if (self.config.get("fluxer") or {}).get("emojis_everywhere", True):
+            return ("i add them myself when i have Manage Emojis here: give me that and i'll do it within a day. or a server "
+                    "manager can add the PNGs from Sibyl's assets/emoji folder (keep their names).")
         return ("i add them myself in my owner's own guilds when i have Manage Emojis. elsewhere a server manager can add the PNGs "
                 "from Sibyl's assets/emoji folder (keep their names) and i'll find them within a day.")
