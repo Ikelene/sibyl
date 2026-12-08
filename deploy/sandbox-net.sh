@@ -4,7 +4,16 @@
 #   sh sandbox-net.sh down   remove the rules
 #   sh sandbox-net.sh test   prove it: a container must NOT reach this machine's gateway or LAN address
 # Needs root, docker and iptables. Sibyl itself repeats the test (a real connection attempt) before it starts any container.
+#
+# VPN egress (optional): with SIBYL_EGRESS=wg0 every packet from the sandbox (and from Sibyl's own
+# fetches, which bind to SIBYL_EGRESS_ADDR) leaves through that WireGuard tunnel, so a page only ever
+# sees the far end's address. The kill switch lives here, not in the tunnel's config: route table 78
+# keeps a blackhole default and the firewall refuses any other way out, so a tunnel that is down
+# means no internet, never the home address. The tunnel only adds "default dev wg0 table 78".
 set -eu
+EGRESS=${SIBYL_EGRESS:-}
+EGRESS_ADDR=${SIBYL_EGRESS_ADDR:-}
+TABLE=78
 NET=sibyl-sandbox
 BR=sibyl-sbx
 SUBNET=172.30.77.0/24
@@ -17,6 +26,25 @@ rules() {  # $1 = -C (check) / -I (insert) / -D (delete)
   done
   iptables $op DOCKER-USER -i $BR -o $BR -j DROP 2>/dev/null || return 1      # containers don't talk to each other
   iptables $op INPUT -i $BR -j REJECT 2>/dev/null || return 1                 # nor to this machine itself (Sibyl's web UI, other bots)
+  if [ -n "$EGRESS" ]; then
+    iptables $op DOCKER-USER -i $BR ! -o $EGRESS -j REJECT 2>/dev/null || return 1   # the tunnel is the only way out
+    iptables -t mangle $op FORWARD -o $EGRESS -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || return 1
+  fi
+}
+
+routes_up() {
+  [ -n "$EGRESS" ] || return 0
+  ip route replace blackhole default table $TABLE metric 32000
+  ip rule show | grep -q "from $SUBNET lookup $TABLE" || ip rule add from $SUBNET lookup $TABLE pref 100
+  if [ -n "$EGRESS_ADDR" ]; then
+    ip rule show | grep -q "from $EGRESS_ADDR lookup $TABLE" || ip rule add from $EGRESS_ADDR lookup $TABLE pref 101
+  fi
+}
+
+routes_down() {
+  while ip rule del from $SUBNET lookup $TABLE 2>/dev/null; do :; done
+  [ -z "$EGRESS_ADDR" ] || while ip rule del from $EGRESS_ADDR lookup $TABLE 2>/dev/null; do :; done
+  ip route flush table $TABLE 2>/dev/null || true
 }
 
 case "${1:-up}" in
@@ -26,8 +54,9 @@ case "${1:-up}" in
     iptables -N DOCKER-USER 2>/dev/null || true
     # the subnet is inside 172.16.0.0/12, so the 172.16 rule also covers the gateway
     while ! rules -C; do rules -I || { echo "iptables failed (in an LXC container it needs nesting, and the iptables modules loaded on the host)"; exit 1; }; done
-    echo "sandbox network is up"; ;;
-  down) while rules -C; do rules -D; done; docker network rm $NET 2>/dev/null || true ;;
+    routes_up
+    echo "sandbox network is up${EGRESS:+ (internet only through $EGRESS)}"; ;;
+  down) while rules -C; do rules -D; done; routes_down; docker network rm $NET 2>/dev/null || true ;;
   test)
     gw=$(docker network inspect $NET --format '{{(index .IPAM.Config 0).Gateway}}')
     lan=$(ip -4 route get 203.0.113.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')

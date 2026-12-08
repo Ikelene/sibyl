@@ -5,6 +5,10 @@ After=docker.service network-online.target
 Requires=docker.service
 
 [Service]
+# VPN egress: set both to send all sandbox traffic through a WireGuard tunnel (see sandbox-net.sh);
+# leave them out for plain internet from this machine.
+#Environment=SIBYL_EGRESS=wg0
+#Environment=SIBYL_EGRESS_ADDR=10.77.0.4
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/sh /opt/sibyl/deploy/sandbox-net.sh up

@@ -1,0 +1,16 @@
+# /etc/wireguard/wg0.conf on Sibyl's machine: the tunnel the sandbox leaves through (see sandbox-net.sh).
+# Table = off: wg-quick adds no routes of its own; only the sandbox's table 78 gets the tunnel,
+# so the rest of the machine keeps its normal internet.
+[Interface]
+PrivateKey = <this machine's key: wg genkey>
+Address = 10.77.0.4/32
+Table = off
+MTU = 1420
+PostUp = ip route replace default dev %i table 78; echo 2 > /proc/sys/net/ipv4/conf/%i/rp_filter
+PostDown = ip route del default dev %i table 78 2>/dev/null || true
+
+[Peer]
+PublicKey = <the VPS's key>
+Endpoint = <vps address>:51820
+AllowedIPs = 0.0.0.0/0
+PersistentKeepalive = 25
