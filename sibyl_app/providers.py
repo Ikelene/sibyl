@@ -30,6 +30,11 @@ KINDS = {
     "codex": {"label": "ChatGPT subscription", "base_url": "", "needs_key": False, "cli": "codex"},
 }
 CLI_KINDS = ("claude_code", "codex")
+# both CLIs are agents with tools of their own; those are off, but "don't use tools" also scared the model off the [tag] tools the
+# instructions describe (computer mode, search...), which are plain text in the reply. Say which is which.
+CLI_NOTE = ("Write the next assistant message only. You can't use your own shell or tools here (they're turned off). The [tag] "
+            "commands described in the instructions are different: they are how you act, so when they fit, write them as plain "
+            "text in your reply and they get run for you, with the results sent back.\n\n")
 CLAUDE_MODELS = ["sonnet", "opus", "haiku", "claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"]
 CODEX_DEFAULT = "default"  # = no -m: codex picks the account's own default model
 
@@ -250,7 +255,7 @@ class Provider:
 
     async def _claude_code(self, model, system, messages, opts):
         argv = self.claude_argv(self._cli(), model, system)
-        prompt = "Continue this conversation with the next assistant message only.\n\n" + self.flatten(messages)
+        prompt = CLI_NOTE + self.flatten(messages)
         code, out, err = await self._run_cli(argv, prompt, opts.get("timeout", 180))
         try:
             data = json.loads(out)
@@ -283,7 +288,7 @@ class Provider:
             outfile = os.path.join(work, "answer.txt")
             argv = self.codex_argv(exe, model, work, outfile, images)
             prompt = ((f"[instructions]\n{system}\n\n" if system else "")
-                      + "Reply with the next assistant message only. Do not run commands or use tools.\n\n" + self.flatten(messages))
+                      + CLI_NOTE + self.flatten(messages))
             code, out, err = await self._run_cli(argv, prompt, opts.get("timeout", 240), cwd=work)
             text = ""
             if os.path.exists(outfile):
