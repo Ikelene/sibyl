@@ -112,10 +112,19 @@ class GateTests(unittest.TestCase):
         bot, r = make(['{"action": "reply"}', '{"action": "reply"}'])
         now = time.time()
         bot.autonomy.spoke("discord:1:2", "hi", now - 10)  # 10 s ago, cooldown 45
-        self.assertIsNone(run(bot.autonomy.gate(turn(bot), False, False, True, now=now, rng=ALWAYS)))
+        self.assertIsNone(run(bot.autonomy.gate(turn(bot), False, False, False, now=now, rng=ALWAYS)))
         self.assertEqual(run(bot.autonomy.gate(turn(bot), True, False, False, now=now, rng=ALWAYS)), Decision("reply"))
         later = now + 60
-        self.assertEqual(run(bot.autonomy.gate(turn(bot), False, False, True, now=later, rng=ALWAYS)), Decision("reply"))
+        self.assertEqual(run(bot.autonomy.gate(turn(bot), False, False, False, now=later, rng=ALWAYS)), Decision("reply"))
+
+    def test_followup_from_who_he_answered_skips_cooldown_and_dice(self):
+        bot, r = make(['{"action": "reply"}', '{"action": "reply"}'])
+        now = time.time()
+        t = turn(bot)
+        bot.autonomy.spoke("discord:1:2", "hi", now - 10, partner=t.author_id)
+        self.assertEqual(run(bot.autonomy.gate(t, False, False, False, now=now, rng=NEVER)), Decision("reply"))
+        self.assertIn("still talking to you", r.seen[-1][0])
+        self.assertEqual(run(bot.autonomy.gate(t, False, False, True, now=now, rng=ALWAYS)), Decision("reply"))  # name: no cooldown
 
     def test_channel_lists(self):
         bot, r = make(['{"action": "reply"}'] * 3, autonomy={"chatty": 50, "deny": "9", "allow": ""})

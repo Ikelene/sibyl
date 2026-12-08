@@ -794,6 +794,12 @@ async function pageSettings() {
       ${secret("GitHub token", "computer.github_token", "A fine-grained token for the account it opens pull requests with (contents and pull requests write). It stays in Sibyl: it is never put into a sandbox.")}
       ${field("Repos it may open PRs on", "computer.github_allowed", s["computer.github_allowed"], { placeholder: "owner, owner/*, owner/repo", hint: "Comma separated. Empty: any repo the token can reach." })}
     </div></fieldset>
+    <fieldset><legend>${icon("git")}Computer: its own git account</legend><div class="grid g2">
+      ${field("Server", "forge.url", s["forge.url"], { placeholder: "https://git.example.com", hint: "A Forgejo or Gitea server. Its own repos go there ([push]), and it opens pull requests there, forking when it can't push." })}
+      ${field("Username", "forge.user", s["forge.user"], { placeholder: "jarvis" })}
+      ${secret("Access token", "forge.token", "A token of that account with repository write (and user, for making repos). It stays in Sibyl: it is never put into a sandbox.")}
+      ${field("Repos it may open PRs on", "forge.allowed", s["forge.allowed"], { placeholder: "owner, owner/*, owner/repo", hint: "Comma separated. Empty: any repo it can see." })}
+    </div></fieldset>
     <fieldset><legend>${icon("download")}Updates</legend><div class="grid g3">
       <div>${toggle("Check for updates", "updates.check", s["updates.check"], "Asks GitHub for the newest commit. Each bot DMs its owner once per new version.")}</div>
       ${field("Every (hours)", "updates.interval_hours", s["updates.interval_hours"], { type: "number", min: 1 })}

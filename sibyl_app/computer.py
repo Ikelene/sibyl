@@ -19,6 +19,7 @@ import re
 import secrets
 import shutil
 import socket
+import tempfile
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -378,7 +379,32 @@ class Sandbox:
             if code != 0:
                 raise ComputerError("clone failed: " + _text(err, 400))
             s["repos"][repo.lower()] = dest
+            s.setdefault("hosts", {})[repo.lower()] = (urlparse(url.strip()).hostname or "").lower()
         return repo, dest
+
+    async def collect(self, scope, path, max_files=500, max_bytes=25_000_000):
+        """every file in a folder of the container (not .git): {relative path: bytes}, for pushing it somewhere"""
+        full = clean_path(path)
+        async with self.lock(scope):
+            s = await self.ensure(scope)
+            code, out, err = await self._exec(s, "sh", "-c", '[ -d "$1" ] || exit 3; cd "$1" && tar --exclude=./.git -cf - .', "sh", full,
+                                              timeout=90, cap=max_bytes * 2)
+        if code == 3:
+            raise ComputerError("that isn't a folder")
+        if code != 0:
+            raise ComputerError("couldn't copy it out: " + _text(err, 300))
+        tmp = Path(tempfile.mkdtemp(prefix="sibyl-push-"))
+        try:
+            await asyncio.to_thread(untar_safe, out, tmp, max_files, max_bytes)
+            files = {}
+            for f in sorted(tmp.rglob("*")):
+                if f.is_file() and not f.is_symlink():
+                    files[f.relative_to(tmp).as_posix()] = f.read_bytes()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        if not files:
+            raise ComputerError("that folder is empty")
+        return files
 
     async def host(self, scope, path, sites, name="", is_owner=False):
         """copy a file or folder out of the container into the static site folder (`sites` is a Sites). `name` is the address

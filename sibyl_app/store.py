@@ -72,6 +72,10 @@ DEFAULT_SETTINGS = {
     "email.read_owner_only": True,  # anyone else asking the bot to read the owner's mail is the obvious risk
     "computer.github_token": "",    # opens the pull requests; only ever used inside Sibyl's own process, never in a container
     "computer.github_allowed": "",  # owner, owner/*, or owner/repo, comma separated ('' = any repo the token can reach)
+    "forge.url": "",                # its own account on a Forgejo / Gitea server: [push] makes its repos there, [pr] works there too
+    "forge.user": "",
+    "forge.token": "",              # an access token of that account; stays in Sibyl, never in a sandbox
+    "forge.allowed": "",            # repos it may open PRs on there, like computer.github_allowed ('' = any)
     "computer.host_domain": "",     # hosted sites live at <name>.<this domain>
     "computer.host_scheme": "https",
     "computer.host_style": "subdomain",  # "path": <domain>/<name>/ (one hostname, no wildcard DNS or certificate needed)

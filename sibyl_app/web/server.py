@@ -33,7 +33,7 @@ STATIC = Path(__file__).parent / "static"
 COOKIE = "sibyl_session"
 SESSION_DAYS = 14
 REMOTE_SESSION_DAYS = 2
-SECRET_SETTINGS = {"email.password", "computer.github_token", "gifs.klipy_key", "gifs.ember_token"}
+SECRET_SETTINGS = {"email.password", "computer.github_token", "forge.token", "gifs.klipy_key", "gifs.ember_token"}
 KEEP = "__keep__"
 # any of these means the request went through something (Cloudflare, nginx, Caddy, a tunnel) on its way here
 PROXY_HEADERS = ("CF-Connecting-IP", "CF-Ray", "CF-Visitor", "CF-IPCountry", "CDN-Loop", "True-Client-IP", "X-Forwarded-For",

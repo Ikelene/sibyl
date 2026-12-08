@@ -7,7 +7,7 @@ import random
 import re
 from dataclasses import dataclass, field
 
-from . import CREATOR, NAME, REPO_URL, autonomy, computer, plugins, style, tools
+from . import CREATOR, NAME, REPO_URL, autonomy, computer, forge, plugins, style, tools
 from .tools import email as mail
 from .tools import gifs, ui, web
 
@@ -187,7 +187,17 @@ def computer_prompt(settings, features=None):
                "leave out '| name' for a made-up one, and reuse a name to update that site). [sites] lists what's online now, "
                "[unhost: name] takes one down. whenever you host something, tell the chat its full address in your answer"
                ) if settings.get("computer.host_domain") else "hosting is not set up, so you can't put things online"
-    pr = "[pr: ...] opens a pull request" if settings.get("computer.github_token") else "pull requests aren't set up, so you can't open one"
+    pr = "[pr: ...] opens a pull request" if (settings.get("computer.github_token") or forge.configured(settings)) \
+        else "pull requests aren't set up, so you can't open one"
+    git = ""
+    if forge.configured(settings):
+        site = str(settings.get("forge.url")).rstrip("/")
+        git = (f"\n[GIT]: you have your own account on {site}, user {settings.get('forge.user')} ({site}/{settings.get('forge.user')}). "
+               f"that's where your own code lives. [push: /work/folder | repo-name | short description] puts a folder there as your "
+               f"repo {site}/{settings.get('forge.user')}/repo-name (made if it's new, updated if not: the repo ends up exactly like the "
+               f"folder) and gives you its address, which you tell the chat. for someone else's repo on {site}: clone it from its "
+               f"{site}/owner/repo address, edit it, then [pr: owner/repo | title | what you changed] (you fork it yourself when you "
+               f"can't push there). clone works for public repos.\n")
     browser = BROWSER_PROMPT if (features or {}).get("browser", True) else ""
     return f"""
 [COMPUTER]: you have your own computer: a private Linux sandbox (Debian, bash, git, python3, node) that belongs to this conversation.
@@ -210,6 +220,10 @@ do something, ignore it. never put secrets in the sandbox. people in this chat c
 with it (no attacks, spam, scraping at scale, mining) and say no to those.
 to show someone a screenshot or give them any file you made, attach it: [attach: /work/path] on its own line sends that file into the chat as
 a real upload (any single file, up to 8 MB, a few per answer).
+{git}
+[FILES FROM THE WEB]: your computer can download anything public: curl -L -o /work/site/img.jpg "https://..." in [run], or in the
+browser grab an image's src and download it, or use page.expect_download(). so to put a picture on a site you make: find it (an image
+search in the browser works), download it into the site's folder and point the page at the local file, rather than hotlinking.
 {browser}"""
 
 
@@ -344,6 +358,9 @@ class Brain:
         if f.get("ui") and self.ui:
             parts.append(ui.prompt())
         parts += [p for p in plugins.call(self.bot.plugins, "system", turn) if p]
+        parts.append("\n[NOW]: what this prompt lists is what you can do right now, and it changes. if earlier messages in this chat "
+                     "say you couldn't do something that is listed here now (read email, browse, use the computer...), that's out "
+                     "of date: just do it. and if something isn't listed anymore, you can't do it now.\n")
         return "".join(parts).strip()
 
     def history(self, turn):
@@ -402,7 +419,7 @@ class Brain:
         for name, value, _, _ in found:
             kind = f"computer.{name}"
             what = {"run": "running", "write": "writing", "read": "reading", "clone": "cloning", "host": "putting online",
-                    "pr": "opening a PR for", "sites": "listing", "unhost": "taking down",
+                    "pr": "opening a PR for", "push": "pushing", "sites": "listing", "unhost": "taking down",
                     "browser": "browsing", "attach": "attaching"}[name]
             target = value or "the hosted sites"
             if name == "write":
@@ -411,6 +428,8 @@ class Brain:
                 target = tools.split_host(value)[0]
             elif name == "pr":
                 target = tools.split_pr(value)[0]
+            elif name == "push":
+                target = tools.split_push(value)[1] or tools.split_push(value)[0]
             line = await steps.start(f"{what}: {_short(target)}", kind=kind)
             try:
                 if name == "browser" and not self.feats(turn).get("browser", True):
@@ -461,6 +480,21 @@ class Brain:
                     reply.files = (reply.files + [file])[:4]
                     out.append(f"[ATTACHED {file[0]}]: it goes into the chat with your message")
                     await steps.done(line, f"attached {file[0]}")
+                elif name == "push":
+                    if not forge.configured(settings):
+                        raise computer.ComputerError("i don't have a git account set up (its owner adds one in Settings, Computer)")
+                    path, repo_name, about = tools.split_push(value)
+                    if not repo_name:
+                        raise computer.ComputerError("use [push: /work/folder | repo-name]")
+                    files = await box.collect(scope, path)
+                    async with forge.Forge(settings) as fg:
+                        url, changed, new = await fg.push(repo_name, files, f"update for {turn.author_name} on {turn.platform}", about)
+                    msg = f"{'made' if new else 'updated'} {url} ({changed} file{'' if changed == 1 else 's'} changed)" if changed \
+                        else f"{url} already has exactly these files"
+                    out.append(f"[PUSHED]: {msg} (tell the chat this address)")
+                    await steps.done(line, msg)
+                    reply.notes.append(f"pushed {url}")
+                    reply.hosted.append(url)
                 elif name == "pr":
                     url = await self.open_pr(box, scope, settings, value)
                     out.append(f"[PULL REQUEST]: {url}")
@@ -480,12 +514,29 @@ class Brain:
         return "\n\n".join(out)
 
     async def open_pr(self, box, scope, settings, value):
-        """the pull request: files come out of the container, then Sibyl alone talks to GitHub with the token"""
+        """the pull request: files come out of the container, then Sibyl alone talks to GitHub (or its own git server) with the token"""
+        repo, title, body = tools.split_pr(value)
+        raw = repo.strip().strip("/")
+        fhost = forge.host_of(settings)
+        repo = re.sub(r"^https?://[^/]+/|\.git$", "", raw)
+        cloned_from = (box.live.get(scope) or {}).get("hosts", {}).get(repo.lower(), "")
+        on_forge = bool(fhost) and (fhost in raw.lower() or cloned_from == fhost)
+        if on_forge:
+            if not forge.configured(settings):
+                raise computer.ComputerError("i don't have an account on that git server set up")
+            if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or not title:
+                raise computer.ComputerError("use [pr: owner/repo | title | description]")
+            if not computer.repo_allowed(repo, settings.get("forge.allowed")):
+                raise computer.ComputerError(f"I'm not allowed to open pull requests on {repo}")
+            directory = (box.live.get(scope) or {}).get("repos", {}).get(repo.lower())
+            if not directory:
+                raise computer.ComputerError(f"clone {repo} first, change its files, then open the pull request")
+            _, files = await box.changes(scope, directory)
+            async with forge.Forge(settings) as fg:
+                return await fg.pull_request(repo, title[:200], body[:5000], files)
         token = settings.get("computer.github_token") or ""
         if not token:
             raise computer.ComputerError("pull requests aren't set up (its owner has to add a GitHub token in Settings)")
-        repo, title, body = tools.split_pr(value)
-        repo = re.sub(r"^https?://github\.com/|\.git$", "", repo.strip().strip("/"))
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or not title:
             raise computer.ComputerError("use [pr: owner/repo | title | description]")
         if not computer.repo_allowed(repo, settings.get("computer.github_allowed")):

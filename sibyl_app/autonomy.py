@@ -94,16 +94,17 @@ def channel_ok(cfg, channel_id):
     return cid not in cfg["deny"] and (not cfg["allow"] or cid in cfg["allow"])
 
 
-def prefilter(cfg, direct, named, followup):
+def prefilter(cfg, direct, named, followup, partner=False):
     """no model call: how likely is it worth asking the decision model about this message? -> (tier, chance 0..1).
-    The chatty slider (0-100) scales every chance except a direct ping or reply, which always gets asked."""
+    The chatty slider (0-100) scales every chance except a direct ping or reply, which always gets asked, and a follow-up from
+    the person it just answered (`partner`), which is the conversation it's in: the model always gets to decide on those."""
     scale = cfg["chatty"] / 50.0
     if direct:
         return DIRECT, 1.0
     if named:
         return NAMED, min(1.0, 0.6 + 0.4 * scale / 2) if cfg["chatty"] else 0.0
     if followup:
-        return FOLLOWUP, min(1.0, 0.45 * scale)
+        return FOLLOWUP, 1.0 if partner else min(1.0, 0.45 * scale)
     return SAMPLE, min(1.0, 0.04 * scale)
 
 
@@ -173,11 +174,12 @@ class Autonomy:
             for k in [k for k, v in self.chats.items() if now - v["human"] > ACTIVE_FOR]:
                 del self.chats[k]
 
-    def spoke(self, scope, text="", now=None):
-        """he said something (an answer, a reaction, anything): for follow-up windows and cooldowns"""
+    def spoke(self, scope, text="", now=None, partner=None):
+        """he said something (an answer, a reaction, anything): for follow-up windows and cooldowns. `partner` is who he answered."""
         now = now or time.time()
         c = self.chat(scope)
         c["spoke"] = self.cooled[scope] = now
+        c["partner"] = str(partner) if partner is not None else None
         if text:
             c["msgs"].append((self.bot.ai.get("name") or self.bot.row["name"], text, now))
 
@@ -205,13 +207,18 @@ class Autonomy:
             return Decision("reply")
         if turn.is_owner and cfg["owner_always"] and (direct or named):
             return Decision("reply")  # her owner is never left on read
-        if not direct:  # everything that isn't a direct ping also respects the channel lists, quiet hours and the cooldown
-            if not channel_ok(cfg, turn.channel_id) or in_quiet_hours(cfg, now) or not self.cooled_down(turn.scope, now):
+        followup = self.followup(turn.scope, now)
+        partner = followup and (self.chats.get(turn.scope) or {}).get("partner") == str(turn.author_id)
+        if not direct:  # everything that isn't a direct ping also respects the channel lists and quiet hours
+            if not channel_ok(cfg, turn.channel_id) or in_quiet_hours(cfg, now):
                 return None
-        tier, chance = prefilter(cfg, direct, named, self.followup(turn.scope, now))
+            # the cooldown is for butting in: a follow-up or his name right after he spoke is the conversation going on
+            if not (named or partner) and not self.cooled_down(turn.scope, now):
+                return None
+        tier, chance = prefilter(cfg, direct, named, followup, partner)
         if rng() >= chance:
             return None
-        dec = await self.decide(turn, tier)
+        dec = await self.decide(turn, tier, partner)
         if dec.action == "ignore" and turn.is_owner and cfg["owner_always"] and tier != SAMPLE:
             return Decision("reply")
         return dec if dec.action != "ignore" else None
@@ -219,12 +226,14 @@ class Autonomy:
     def transcript(self, scope, limit=10):
         return "\n".join(f"[{a}]: {t[:300]}" for a, t, _ in list(self.chat(scope)["msgs"])[-limit:])
 
-    async def decide(self, turn, tier):
+    async def decide(self, turn, tier, partner=False):
         bot = self.bot
         name = bot.ai.get("name") or bot.row["name"]
         persona = str(bot.ai.get("persona") or "")[:700]
         why = {DIRECT: "someone pinged you or replied to you", NAMED: "someone used your name",
-               FOLLOWUP: "this came soon after you last spoke here, maybe a follow-up to you",
+               FOLLOWUP: ("the person you just answered wrote again, most likely still talking to you: reply unless it's clearly "
+                          "meant for someone else or needs no answer") if partner
+               else "this came soon after you last spoke here, maybe a follow-up to you",
                SAMPLE: "nobody addressed you: a message you happened to see"}[tier]
         system = (f"You are {name}, deciding whether to join a chat conversation. Persona:\n{persona}\n\n"
                   f"Why you're asked: {why}. Join in only when you'd really add something, like a person in a group chat: answer questions "

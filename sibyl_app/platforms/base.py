@@ -20,6 +20,7 @@ COMMANDS = {
     "ask": "ask the bot something",
     "model": "see or switch the AI model chain for this channel",
     "reset": "forget this channel's conversation",
+    "refresh": "forget this channel's conversation, so new tools and settings count at once",
     "remember": "make the bot remember something about you",
     "forget": "make the bot forget something about you",
     "memories": "what the bot remembers about you",
@@ -308,7 +309,7 @@ class BotBase:
             else:
                 self.store.set_pref(bid, t.scope, "chain", args)
                 await ctx.answer(f"this channel now uses **{args}**")
-        elif name == "reset":
+        elif name in ("reset", "refresh"):
             if not ctx.can_manage and not t.is_dm:
                 await ctx.answer("only server managers and my owner can reset the conversation", ephemeral=True)
             else:
@@ -386,7 +387,7 @@ class BotBase:
                           f" ({', '.join(reply.notes)})" if reply.notes else "")
             await self.deliver(turn, reply, ctx)
             if not reply.skipped:
-                self.autonomy.spoke(turn.scope, chr(10).join(reply.messages))
+                self.autonomy.spoke(turn.scope, chr(10).join(reply.messages), partner=turn.author_id)
 
     async def react(self, turn, emoji):
         """add a reaction to the message being answered; a refusal (no permission, an emoji the server doesn't know) is only logged"""
@@ -399,7 +400,7 @@ class BotBase:
             self.log.info("couldn't react with %s: %s", emoji, e)
             return False
         if ok:
-            self.autonomy.spoke(turn.scope)
+            self.autonomy.spoke(turn.scope, partner=turn.author_id)
         return bool(ok)
 
     async def deliver(self, turn, reply, ctx=None):
