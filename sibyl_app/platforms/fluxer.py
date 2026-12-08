@@ -31,6 +31,16 @@ class FluxerBot(GatewayBot):
     # and uses that server's emojis everywhere (other servers and DMs too). Without one, each guild is its own place: the
     # bot uses any sibyl_* emojis a guild has and adds the missing ones only in its owner's own guilds. Checked in the
     # background on first need, then once a day.
+    def on_ready(self, conn):
+        super().on_ready(conn)
+        gid = self.emoji_guild()
+        place = f"fluxer:{gid}"
+        if gid and place not in self._emoji_checking:  # on connect, so the emoji server fills without waiting for a chat
+            last = self.store.pref(self.row["id"], "emojis:" + place, "checked") or 0
+            if time.time() - float(last) > EMOJI_RECHECK:
+                self._emoji_checking.add(place)
+                self.spawn(self.check_emojis(conn, gid))
+
     def emoji_guild(self):
         return str((self.config.get("fluxer") or {}).get("emoji_guild") or "").strip()
 
@@ -66,8 +76,10 @@ class FluxerBot(GatewayBot):
             return
         finally:
             self._emoji_checking.discard(place)
-        if ids != self.emoji_ids(place):
+        changed = ids != self.emoji_ids(place)
+        if changed:
             self.save_emojis(place, ids)
+        if changed or guild_id == self.emoji_guild():
             self.log.info("guild %s has %d of %d status-line emojis", guild_id, len(ids), len(emojis.names()))
 
     def emoji_help(self):
