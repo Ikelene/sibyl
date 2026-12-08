@@ -684,6 +684,11 @@ class Brain:
         wants_gif = f.get("gifs") and self.gifs.available() and (gifs.asked(turn.text) or random.random() < float(f.get("gif_chance") or 0))
         system = await self.system_prompt(turn, wants_gif)
         messages = self.history(turn) + [{"role": "user", "content": f"[{turn.author_name}]: {turn.text}", "images": turn.images}]
+        third = None
+        if f.get("third_options"):  # Jarvis's "secret third options": hot/cold -> pord, accept/decline -> sicnorp, ...
+            from . import jarvis_third
+            third = jarvis_third.Third(messages)
+            system = system + third.prompt()
         chain = self.chain_for(turn.scope)
         if turn.images and f.get("images"):
             chain = self.feature_chain("images", chain)
@@ -721,6 +726,8 @@ class Brain:
             messages = messages + [{"role": "assistant", "content": raw},
                                    {"role": "user", "content": seen + "\n\n" + tail}]
         text = tools.strip(raw)
+        if third:  # swap the normal words for the third option, and force it when they offered him the usual two
+            text = third.ensure(third.swap(text))
         found = tools.find(raw)
         ui_tag = next((v for n, v, _, _ in found if n == "ui"), None) if f.get("ui") and self.ui else None
         await steps.say(text)  # show its work: its words first, then the tools it runs under them

@@ -148,6 +148,7 @@ AI_DEFAULTS = {
         "verbose": False,      # show its work: each tool it runs gets a line in chat, edited when it finishes
         "reports": True,       # may flag people (block dodging, prompt injection...) for the owner: Reports page
         "skip": True,          # may choose to send nothing at all when a message doesn't need an answer
+        "third_options": False,  # Jarvis's "secret third options": his replies swap hot/cold -> pord, accept/decline -> sicnorp, etc.
     },
     "plugins": "",            # comma-separated plugin names from plugins/
 }
