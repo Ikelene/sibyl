@@ -568,3 +568,65 @@ class EmojiTests(unittest.TestCase):
         self.assertIsNotNone(s.pref(bot.row["id"], "emojis:fluxer:mine", "checked"))
         t = Turn(bot=bot, scope="fluxer:x:mine:1", text="", author_id="1", author_name="a", guild_id="mine", extra={"conn": conn})
         self.assertEqual(bot.emoji_for("done", t), "<:sibyl_done:9sibyl_done>")  # checked today: no new check spawned
+
+
+class InboxTests(unittest.TestCase):
+    """reading mail: read only (PEEK), owner only by default, and what an email says is data"""
+    RAW = (b"From: Bob <bob@x.com>\r\nTo: me@x.com\r\nSubject: =?utf-8?q?Caf=C3=A9_plans?=\r\nDate: Mon, 7 Dec 2026 10:00:00 -0700\r\n"
+           b"Content-Type: text/html; charset=utf-8\r\n\r\n<p>Lunch at <b>noon</b>?</p><script>x()</script>")
+
+    class FakeIMAP:
+        def __init__(self, raw):
+            self.raw, self.calls = raw, []
+
+        def uid(self, *args):
+            self.calls.append(args)
+            if args[0] == "SEARCH":
+                return "OK", [b"5 6 7"]
+            if "HEADER.FIELDS" in args[2]:
+                return "OK", [(rb"7 (FLAGS (\Seen) BODY[HEADER.FIELDS (FROM SUBJECT DATE)]", self.raw.split(b"\r\n\r\n")[0])]
+            return "OK", [(b"7 (BODY[]", self.raw)]
+
+        def logout(self):
+            pass
+
+    def test_list_and_read_peek_only(self):
+        from unittest import mock
+        from sibyl_app.tools import email as mail
+        box = self.FakeIMAP(self.RAW)
+        settings = {"email.imap_host": "imap.x.com", "email.username": "me"}
+        with mock.patch.object(mail, "_imap", return_value=box):
+            listed = asyncio.run(mail.inbox(settings, "recent", limit=2))
+            self.assertEqual([m["id"] for m in listed], ["7", "6"])
+            self.assertEqual(listed[0]["subject"], "Café plans")
+            self.assertFalse(listed[0]["unread"])
+            got = asyncio.run(mail.read(settings, "#7"))
+        self.assertIn("Lunch at noon", got["text"])
+        self.assertNotIn("x()", got["text"])
+        fetches = [c[2] for c in box.calls if c[0] == "FETCH"]
+        self.assertTrue(fetches and all("PEEK" in f for f in fetches))  # never marks anything read
+
+    def test_not_set_up(self):
+        from sibyl_app.tools import email as mail
+        with self.assertRaises(ValueError):
+            asyncio.run(mail.inbox({}, "recent"))
+
+    def test_owner_only_by_default(self):
+        s = temp_store()
+        s.save_ai({"features": {"inbox": True}})
+        s.set("email.imap_host", "imap.x.com")
+        s.set("email.username", "me")
+        bot = FakeBot(s, StubRouter([]))
+        owner_id = str(bot.row.get("owner_id"))
+        owner = Turn(bot=bot, scope="discord:1:2", text="x", author_id=owner_id, author_name="nat")
+        other = Turn(bot=bot, scope="discord:1:2", text="x", author_id=owner_id + "9", author_name="rando")
+        self.assertTrue(bot.brain.inbox_ok(owner))
+        self.assertFalse(bot.brain.inbox_ok(other))
+        s.set("email.read_owner_only", False)
+        self.assertTrue(bot.brain.inbox_ok(other))
+
+    def test_tags(self):
+        from sibyl_app import tools
+        found = tools.find("one sec\n[inbox: recent]\n[mail: 7]")
+        self.assertEqual([(n, v) for n, v, _, _ in found], [("inbox", "recent"), ("mail", "7")])
+        self.assertEqual(tools.strip("one sec\n[inbox: recent]\n[mail: 7]"), "one sec")

@@ -79,6 +79,147 @@ def explain(e):
     return str(e) or type(e).__name__
 
 
+# ---------------------------------------------------------------- reading (IMAP)
+# [inbox: recent | words] lists mail, [mail: id] opens one. Read only: the folder is opened read-only and bodies are fetched
+# with BODY.PEEK, so nothing gets marked as read, moved or deleted. Same username and password as sending.
+
+def can_read(settings):
+    return bool(settings.get("email.imap_host") and settings.get("email.username"))
+
+
+def _imap(settings):
+    import imaplib
+    host, port = settings["email.imap_host"], int(settings.get("email.imap_port") or 993)
+    ctx = ssl.create_default_context()
+    box = imaplib.IMAP4_SSL(host, port, ssl_context=ctx, timeout=30) if port == 993 else imaplib.IMAP4(host, port, timeout=30)
+    if port != 993:
+        box.starttls(ssl_context=ctx)
+    box.login(settings["email.username"], settings.get("email.password") or "")
+    box.select(settings.get("email.imap_folder") or "INBOX", readonly=True)
+    return box
+
+
+def _header(msg, name):
+    from email.header import decode_header, make_header
+    try:
+        return str(make_header(decode_header(msg.get(name, "") or "")))
+    except Exception:  # noqa: BLE001 - a broken header is still worth showing raw
+        return str(msg.get(name, "") or "")
+
+
+def _list(settings, query, limit):
+    import email as em
+    box = _imap(settings)
+    try:
+        q = str(query or "").strip()
+        if q and q.lower() not in ("recent", "latest", "new", "inbox", "all"):
+            q = q.replace("\\", " ").replace('"', " ")[:100]
+            typ, data = box.uid("SEARCH", "CHARSET", "UTF-8", "TEXT", f'"{q}"')
+        else:
+            typ, data = box.uid("SEARCH", None, "ALL")
+        uids = (data[0] or b"").split()[-limit:][::-1]  # newest first
+        out = []
+        for uid in uids:
+            typ, parts = box.uid("FETCH", uid, "(FLAGS BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])")
+            raw = next((p[1] for p in parts if isinstance(p, tuple)), b"")
+            flags = b" ".join(p[0] for p in parts if isinstance(p, tuple))
+            msg = em.message_from_bytes(raw)
+            out.append({"id": uid.decode(), "from": _header(msg, "From"), "subject": _header(msg, "Subject") or "(no subject)",
+                        "date": _header(msg, "Date"), "unread": b"\\Seen" not in flags})
+        return out
+    finally:
+        try:
+            box.logout()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _text_of(msg):
+    """the readable text of a message: its text/plain part, else its HTML with the tags taken out"""
+    plain = html = None
+    names = []
+    for part in msg.walk():
+        if part.is_multipart():
+            continue
+        fname = part.get_filename()
+        if fname:
+            names.append(fname)
+            continue
+        ctype = part.get_content_type()
+        try:
+            body = part.get_content()
+        except Exception:  # noqa: BLE001
+            body = (part.get_payload(decode=True) or b"").decode("utf-8", "replace")
+        if ctype == "text/plain" and plain is None:
+            plain = body
+        elif ctype == "text/html" and html is None:
+            html = body
+    text = plain
+    if text is None and html:
+        text = re.sub(r"(?is)<(script|style).*?</\1>", " ", html)
+        text = re.sub(r"(?s)<[^>]+>", " ", text)
+        import html as h
+        text = h.unescape(text)
+    text = re.sub(r"[ \t]+", " ", re.sub(r"\n\s*\n+", "\n\n", text or "")).strip()
+    return text, names
+
+
+def _read(settings, uid):
+    import email as em
+    from email import policy
+    uid = re.sub(r"\D", "", str(uid or ""))
+    if not uid:
+        raise ValueError("which email? give its number from [inbox]")
+    box = _imap(settings)
+    try:
+        typ, parts = box.uid("FETCH", uid, "(BODY.PEEK[])")
+        raw = next((p[1] for p in parts if isinstance(p, tuple)), None)
+        if not raw:
+            raise ValueError(f"there's no email number {uid}")
+        msg = em.message_from_bytes(raw, policy=policy.default)
+        text, files = _text_of(msg)
+        return {"id": uid, "from": _header(msg, "From"), "to": _header(msg, "To"), "subject": _header(msg, "Subject"),
+                "date": _header(msg, "Date"), "text": text[:6000] + ("\n[...cut]" if len(text) > 6000 else ""), "files": files}
+    finally:
+        try:
+            box.logout()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def explain_read(e):
+    import imaplib
+    if isinstance(e, imaplib.IMAP4.error) and ("auth" in str(e).lower() or "login" in str(e).lower()):
+        return "the mail server refused the username or password for reading mail"
+    if isinstance(e, (TimeoutError, ssl.SSLError, ConnectionError)):
+        return f"couldn't talk to the IMAP server ({e}). IMAP is usually port 993"
+    if isinstance(e, OSError) and not isinstance(e, imaplib.IMAP4.error):
+        return f"couldn't reach the IMAP server: {e}"
+    return str(e) or type(e).__name__
+
+
+async def inbox(settings, query="", limit=10):
+    if not can_read(settings):
+        raise ValueError("reading email isn't set up (an IMAP server in Settings)")
+    try:
+        return await asyncio.to_thread(_list, settings, query, limit)
+    except ValueError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(explain_read(e)) from e
+
+
+async def read(settings, uid):
+    if not can_read(settings):
+        raise ValueError("reading email isn't set up (an IMAP server in Settings)")
+    try:
+        return await asyncio.to_thread(_read, settings, uid)
+    except ValueError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(explain_read(e)) from e
+
+
 async def send(settings, to, subject, body):
     to = to.strip().strip("<>")
     if not configured(settings):

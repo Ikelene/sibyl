@@ -59,6 +59,10 @@ DEFAULT_SETTINGS = {
     "email.from": "",
     "email.allowed": "",
     "email.owner_only": True,
+    "email.imap_host": "",          # reading mail ([inbox], [mail]): empty = off. Same username + password as sending
+    "email.imap_port": 993,
+    "email.imap_folder": "INBOX",
+    "email.read_owner_only": True,  # anyone else asking the bot to read the owner's mail is the obvious risk
     "computer.github_token": "",    # opens the pull requests; only ever used inside Sibyl's own process, never in a container
     "computer.github_allowed": "",  # owner, owner/*, or owner/repo, comma separated ('' = any repo the token can reach)
     "computer.host_domain": "",     # hosted sites live at <name>.<this domain>
@@ -117,6 +121,7 @@ AI_DEFAULTS = {
         "ui": False,
         "web": False,
         "email": False,
+        "inbox": False,        # read the connected mailbox ([inbox], [mail]); owner only unless Settings says otherwise
         "computer": False,    # a sandboxed computer: runs code, clones repos, hosts sites, opens pull requests
         "browser": True,      # with the computer on: a real headless browser in it ([browser], screenshots)
         "images": True,

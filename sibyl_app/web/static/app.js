@@ -401,6 +401,8 @@ async function pageFeatures() {
     ${card("mail", "Email", `
       ${toggle("On", "features.email", f.email, "Sends email through the SMTP server in Settings. Owner only, unless you change that there.")}
       ${model("email", "Writes the email properly from the chat model's draft. Same as chat: the draft goes out as it is.")}`)}
+    ${card("inbox", "Read email", `
+      ${toggle("On", "features.inbox", f.inbox, "Checks the connected mailbox when asked: lists the newest emails, searches them and opens one, read only (nothing gets marked as read). Owner only unless you change that in Settings. Needs an IMAP server in Settings.")}`)}
     ${card("server", "Computer", `
       ${toggle("On", "features.computer", f.computer, "Gives it a sandboxed computer, for everyone who talks to it: it writes and runs code, clones repos, hosts what it makes and opens pull requests. Each conversation gets a throwaway container with no way onto your network. Set up Docker, hosting and GitHub under Settings, Computer.")}
       ${toggle("Browser", "features.browser", f.browser !== false, "A real headless Chromium inside the sandbox (Playwright): it opens pages that need javascript, clicks and types through them, reads what they show and takes screenshots it can send into the chat. Only on while Computer is. It still can't reach your network.")}
@@ -728,6 +730,10 @@ async function pageSettings() {
       ${field("From address", "email.from", s["email.from"], { placeholder: "Sibyl <bot@example.com>" })}
       ${field("Allowed recipients", "email.allowed", s["email.allowed"], { placeholder: "anyone", hint: "Addresses or @domains, comma separated. Empty: anyone." })}
       <div>${toggle("Owner only", "email.owner_only", s["email.owner_only"], "Only a bot's owner can make it send email.")}</div>
+      ${field("IMAP server (reading)", "email.imap_host", s["email.imap_host"], { placeholder: "imap.example.com", hint: "For Read email. Uses the same username and password. Empty: reading is off." })}
+      ${field("IMAP port", "email.imap_port", s["email.imap_port"], { type: "number", hint: "993 = SSL, 143 = STARTTLS" })}
+      ${field("Folder", "email.imap_folder", s["email.imap_folder"], { placeholder: "INBOX" })}
+      <div>${toggle("Only the owner can have it read mail", "email.read_owner_only", s["email.read_owner_only"], "Leave this on: otherwise anyone who can talk to the bot can ask it to read your email.")}</div>
       <div class="row" style="align-items:end"><input id="tto" data-nodirty placeholder="test@example.com" style="flex:1"><button type="button" id="tmail">${icon("send")}Send test</button></div>
     </div></fieldset>
     <fieldset><legend>${icon("server")}Computer: sandbox and hosting</legend><div class="grid g3">
