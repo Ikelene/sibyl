@@ -383,9 +383,7 @@ class Store:
         old = self.one("SELECT * FROM reports WHERE status = 'open' AND platform = ? AND user_id = ? AND scope = ?",
                        (platform, str(user_id), scope))
         if old:
-            msg = (old["message"] + "
----
-" + message)[-4000:]
+            msg = (old["message"] + "\n---\n" + message)[-4000:]
             why = old["reason"] if reason in old["reason"] else (old["reason"] + "; " + reason)[:1000]
             self.run("UPDATE reports SET message = ?, reason = ?, ts = ? WHERE id = ?", (msg, why, time.time(), old["id"]))
             return old["id"]

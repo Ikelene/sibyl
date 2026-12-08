@@ -208,8 +208,7 @@ class BotBase:
             return f"here i'm {what}" + (f", set for this {w}" if w else "") + "."
         if not word:
             p = self.config.get("prefix") or ""
-            await ctx.answer(describe() + f"
-managers: `{p}mode chat` / `{p}mode full` for this channel, add `server` for the whole "
+            await ctx.answer(describe() + f"\nmanagers: `{p}mode chat` / `{p}mode full` for this channel, add `server` for the whole "
                              f"server (`{p}mode chat server`), `{p}mode reset` to follow the server again.", ephemeral=True)
             return
         if not ctx.can_manage:
