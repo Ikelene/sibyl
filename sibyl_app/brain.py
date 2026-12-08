@@ -157,6 +157,8 @@ shell commands, as many lines as you like
 the whole content of the file
 [/write]   (paths are inside /work)
 [read: path] shows a file or lists a folder. [clone: https://github.com/owner/repo] copies a repo to /work/repo.
+when someone asks about code, a repo or a link to one (review it, find bugs, explain it, change it), don't search the web for it and
+don't ask them to paste it: clone it, look around with [run] (ls, grep, cat, running its tests), and answer from what's really there.
 {hosting}: [host: path to a folder or file] (a folder with an index.html is a website). {pr}: [pr: owner/repo | title | what you changed]
 after you cloned that repo and edited the files in it (it sends your changes as a new branch and PR; you can't push yourself).
 commands stop after {int(settings.get("computer.command_seconds") or 60)} seconds and long output is cut, so run servers in the background and check on them.
@@ -443,7 +445,9 @@ class Brain:
             results = []
             if lookups:
                 results.append(await self.run_lookups(turn, lookups[:3], reply, steps))
-                chain = self.feature_chain("web", chain)  # the answer built on the results comes from the web model
+                # the answer built on the results comes from the web model, unless the computer's in play: then the (usually
+                # stronger) computer model carries on, since a small web model can't drive the sandbox
+                chain = self.feature_chain("computer" if computing else "web", chain)
             if actions:
                 results.append(await self.run_computer(turn, actions[:8], reply, steps))
                 chain = self.feature_chain("computer", chain)  # a strong model can take over once it starts building
