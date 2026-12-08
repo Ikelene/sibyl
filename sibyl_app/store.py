@@ -43,6 +43,10 @@ CREATE TABLE IF NOT EXISTS reports (
     user_name TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '',
     reason TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open');
 CREATE INDEX IF NOT EXISTS reports_status ON reports (status, id);
+CREATE TABLE IF NOT EXISTS actions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER NOT NULL, scope TEXT NOT NULL, ts REAL NOT NULL, text TEXT NOT NULL,
+    box TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS actions_scope ON actions (bot_id, scope, id);
 CREATE TABLE IF NOT EXISTS blocked (platform TEXT NOT NULL, user_id TEXT NOT NULL, user_name TEXT NOT NULL DEFAULT '',
     reason TEXT NOT NULL DEFAULT '', ts REAL NOT NULL, PRIMARY KEY (platform, user_id));
 """
@@ -355,8 +359,21 @@ class Store:
     def clear_history(self, bot_id, scope=None):
         if scope is None:
             self.run("DELETE FROM history WHERE bot_id = ?", (bot_id,))
+            self.run("DELETE FROM actions WHERE bot_id = ?", (bot_id,))
         else:
             self.run("DELETE FROM history WHERE bot_id = ? AND scope = ?", (bot_id, scope))
+            self.run("DELETE FROM actions WHERE bot_id = ? AND scope = ?", (bot_id, scope))
+
+    # ---- what the AI did with its tools, so it remembers between messages (box: the sandbox it happened in, '' = outside it)
+    def add_action(self, bot_id, scope, text, box="", keep=60):
+        self.run("INSERT INTO actions (bot_id, scope, ts, text, box) VALUES (?,?,?,?,?)", (bot_id, scope, time.time(), str(text)[:300], box))
+        self.run("DELETE FROM actions WHERE bot_id = ? AND scope = ? AND id NOT IN (SELECT id FROM actions WHERE bot_id = ? AND scope = ? "
+                 "ORDER BY id DESC LIMIT ?)", (bot_id, scope, bot_id, scope, keep))
+
+    def actions(self, bot_id, scope, limit=20, since=0):
+        rows = self.q("SELECT ts, text, box FROM actions WHERE bot_id = ? AND scope = ? AND ts >= ? ORDER BY id DESC LIMIT ?",
+                        (bot_id, scope, since, limit))
+        return rows[::-1]
 
     def conversations(self, bot_id):
         return self.q("SELECT scope, COUNT(*) AS messages, MAX(ts) AS last FROM history WHERE bot_id = ? GROUP BY scope ORDER BY last DESC LIMIT 200",

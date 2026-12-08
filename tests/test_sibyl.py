@@ -253,6 +253,43 @@ class BrainTests(unittest.TestCase):
         hist = s.history(bot.row["id"], "discord:1:2", 10)
         self.assertEqual(hist[-1]["content"], "let me check\nsunny all day")
 
+    def test_it_remembers_what_it_did_until_its_sandbox_is_gone(self):
+        from unittest import mock
+        from sibyl_app import brain as B
+        s = temp_store()
+        s.save_ai({"style": {"typing_min": 0, "typing_max": 0}, "features": {"web": True}})
+        owner = dict(author_id="42", author_name="nat", guild_id="1", owner_space=True)
+        r = StubRouter(["[search: weather]", "sunny", "again?"])
+        bot = FakeBot(s, r)
+        with mock.patch("sibyl_app.brain.web.search", mock.AsyncMock(return_value=[])):  # quiet mode records too
+            asyncio.run(bot.answer_turn(Turn(bot=bot, scope="discord:1:2", text="weather?", **owner)))
+        rows = s.actions(bot.row["id"], "discord:1:2")
+        self.assertEqual([a["text"] for a in rows], ["searched the web: weather (0 results)"])
+        self.assertEqual(rows[0]["box"], "")
+        asyncio.run(bot.answer_turn(Turn(bot=bot, scope="discord:1:2", text="and now?", **owner)))
+        self.assertIn("[WHAT YOU DID]", r.seen[-1][0])
+        self.assertIn("searched the web: weather", r.seen[-1][0])
+
+        box = B.sandbox_for(s)
+        box.live["discord:1:2"] = {"born": 100.0, "used": 0, "repos": {}, "sites": {}}
+        s.add_action(bot.row["id"], "discord:1:2", "cloned nat/site", "100.000")
+        s.add_action(bot.row["id"], "discord:1:2", "hosted at https://x/site", "")
+        turn = Turn(bot=bot, scope="discord:1:2", text="", **owner)
+        note = bot.brain.actions_note(turn)
+        self.assertIn("cloned nat/site", note)
+        self.assertNotIn("was reset", note)
+        box.live["discord:1:2"]["born"] = 200.0  # a new sandbox: the clone is gone, the hosted site isn't
+        note = bot.brain.actions_note(turn)
+        self.assertNotIn("cloned nat/site", note)
+        self.assertIn("hosted at https://x/site", note)
+        self.assertIn("was reset", note)
+        del box.live["discord:1:2"]
+        for i in range(70):
+            s.add_action(bot.row["id"], "discord:1:2", f"step {i}")
+        self.assertEqual(len(s.actions(bot.row["id"], "discord:1:2", limit=100)), 60)  # only the newest are kept
+        s.clear_history(bot.row["id"], "discord:1:2")  # reset / refresh forgets them too
+        self.assertEqual(s.actions(bot.row["id"], "discord:1:2"), [])
+
     def test_features_use_their_own_chains(self):
         from unittest import mock
         s = temp_store()
