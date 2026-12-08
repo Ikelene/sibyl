@@ -490,7 +490,7 @@ class EmojiTests(unittest.TestCase):
         self.assertEqual(asyncio.run(emojis.sync(request, "/guilds/1/emojis", create=False)), {"sibyl_search": "5"})
         self.assertEqual([c[0] for c in calls], ["GET"])
 
-    def test_sync_stops_at_the_first_refusal(self):
+    def test_sync_stops_each_kind_at_its_first_refusal(self):
         from sibyl_app import emojis
         posts = []
 
@@ -500,7 +500,7 @@ class EmojiTests(unittest.TestCase):
             posts.append(body["name"])
             raise RuntimeError("HTTP 403: missing permissions")
         self.assertEqual(asyncio.run(emojis.sync(request, "/guilds/1/emojis")), {})
-        self.assertEqual(len(posts), 1)
+        self.assertEqual([emojis.animated(n) for n in posts], [False, True])  # one still try, one animated try
 
     def test_discord_uploads_application_emojis_once(self):
         from sibyl_app import emojis
