@@ -7,6 +7,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import os
 import re
 from urllib.parse import quote, urlsplit
 
@@ -15,6 +16,10 @@ import aiohttp
 from .. import emojis, plugins
 from ..brain import strip_mention
 from .base import BotBase, Ctx, NullTyping, turn_for
+
+# The owner's home-homeserver domain. Her federated handle (owner_username@OWNER_DOMAIN, e.g. ikelene@nookara.cc) carries this
+# domain only when the account genuinely comes from her homeserver, so it identifies her on ANY homeserver she visits federated.
+OWNER_DOMAIN = os.environ.get("SIBYL_OWNER_DOMAIN", "nookara.cc").strip().lower()
 
 MAX_IMAGE = 8_000_000
 PERM_ADMINISTRATOR = 1 << 3
@@ -233,11 +238,15 @@ class GatewayBot(BotBase):
         self.log.info("[%s] ready as %s (%s)", conn.label, self.user_name, self.user_id)
 
     def is_owner_author(self, conn, author):
-        """the owner ID, or (on Ember, where every instance has its own user ids) the owner's username"""
+        """the owner ID, or (on Ember, where every instance has its own user ids) the owner's username, or her federated handle
+        (owner_username@home-domain, e.g. ikelene@nookara.cc), which the @domain makes trustworthy on any homeserver she visits"""
         if str(author.get("id")) == str(self.row.get("owner_id") or ""):
             return True
         name = str(self.config.get("owner_username") or "").lower().strip()
-        return bool(name) and str(author.get("username") or "").lower() == name
+        if not name:
+            return False
+        un = str(author.get("username") or "").lower()
+        return un == name or (bool(OWNER_DOMAIN) and un == f"{name}@{OWNER_DOMAIN}")
 
     def _turn(self, conn, d, text):
         author = d.get("author") or {}
