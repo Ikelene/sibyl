@@ -13,6 +13,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import mimetypes
 import posixpath
 import re
 import secrets
@@ -36,8 +37,6 @@ MAX_SITE_FILES = 500
 MAX_PR_FILES = 100
 MAX_PR_BYTES = 5_000_000
 MAX_ATTACH = 8_000_000      # bytes of a file the model can send into the chat
-ATTACH_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
-                ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/plain", ".json": "application/json", ".csv": "text/csv"}
 
 # everything a container must not reach: the LAN and every other private or special range (deploy/sandbox-net.sh uses the same list)
 BLOCKED_RANGES = [ipaddress.ip_network(n) for n in (
@@ -354,18 +353,18 @@ class Sandbox:
         return f"{body}{tail}\n[exit code {code}]".strip(), code
 
     async def fetch(self, scope, path):
-        """a file out of the container to send to the chat: (name, bytes, mime). Pictures, PDFs and text only, up to 8 MB."""
+        """a file out of the container to send to the chat: (name, bytes, mime). Any single file, up to 8 MB."""
         full = clean_path(path)
         name = posixpath.basename(full)
-        mime = ATTACH_TYPES.get(posixpath.splitext(name)[1].lower())
-        if not mime:
-            raise ComputerError("only pictures, PDFs and text files can be attached (png, jpg, gif, webp, pdf, txt, md, json, csv)")
+        mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
         async with self.lock(scope):
             s = await self.ensure(scope)
             code, out, err = await self._exec(s, "sh", "-c", 'if [ -f "$1" ]; then head -c 8000001 -- "$1"; else exit 3; fi', "sh", full,
                                               timeout=30, cap=MAX_ATTACH + 10)
         if code != 0:
             raise ComputerError("there's no such file to attach")
+        if not out:
+            raise ComputerError("that file is empty")
         if len(out) > MAX_ATTACH:
             raise ComputerError("that file is over 8 MB")
         return name, out, mime

@@ -56,20 +56,24 @@ class SandboxBrowserTests(unittest.TestCase):
         with self.assertRaises(computer.ComputerError):
             run(box_with(FakeDocker()).browse("web:x", "  "))
 
-    def test_attach_only_sends_pictures_and_documents_from_work(self):
+    def test_attach_sends_any_single_file_from_work(self):
         d = FakeDocker(files={})
 
         class D(FakeDocker):
             async def run(self, *a, input=None, timeout=60, cap=0):
                 a = [str(x) for x in a]
-                if a[0] == "exec" and "head" in " ".join(a) and a[-1].endswith("shot.png"):
+                if a[0] == "exec" and "head" in " ".join(a):
                     self.calls.append(a)
                     return 0, b"\x89PNG....", b""
                 return await super().run(*a, input=input, timeout=timeout, cap=cap)
         box = box_with(D())
         self.assertEqual(run(box.fetch("web:x", "shot.png")), ("shot.png", b"\x89PNG....", "image/png"))
-        for bad in ("../../etc/passwd", "/work/run.sh", "/etc/shadow", "/work/key.pem"):
-            with self.assertRaises(computer.ComputerError, msg=bad):
+        self.assertEqual(run(box.fetch("web:x", "/work/shot.png"))[0], "shot.png")
+        name, data, mime = run(box.fetch("web:x", "out/report.pdf"))
+        self.assertEqual((name, mime), ("report.pdf", "application/pdf"))  # any kind of file now
+        self.assertEqual(run(box.fetch("web:x", "/work/notes.weird"))[2], "application/octet-stream")
+        for bad in ("../../etc/passwd", "/etc/shadow"):
+            with self.assertRaises(computer.ComputerError, msg=bad):  # only /work
                 run(box.fetch("web:x", bad))
         del d
 
