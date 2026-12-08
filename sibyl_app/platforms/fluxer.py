@@ -35,14 +35,14 @@ class FluxerBot(GatewayBot):
         gid = getattr(turn, "guild_id", "")
         return f"fluxer:{gid}" if gid else ""
 
-    def emoji_for(self, kind, turn=None):
+    def emoji_for(self, kind, turn=None, moving=False):
         place = self.emoji_place(turn) if kind else ""
         if place and place not in self._emoji_checking:
             last = self.store.pref(self.row["id"], "emojis:" + place, "checked") or 0
             if time.time() - float(last) > EMOJI_RECHECK and turn.extra.get("conn"):
                 self._emoji_checking.add(place)
                 self.spawn(self.check_emojis(turn.extra["conn"], turn.guild_id))
-        return super().emoji_for(kind, turn)
+        return super().emoji_for(kind, turn, moving)
 
     async def check_emojis(self, conn, guild_id):
         place = f"fluxer:{guild_id}"

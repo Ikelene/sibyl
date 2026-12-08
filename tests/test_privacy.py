@@ -47,3 +47,33 @@ class DefaultsTests(unittest.TestCase):
         before = AI_DEFAULTS["features"]["autonomy"]
         temp_store().ai()["features"]["autonomy"] = not before
         self.assertEqual(AI_DEFAULTS["features"]["autonomy"], before)
+
+
+class MovingEmojiTests(unittest.TestCase):
+    def test_running_task_gets_the_animated_icon(self):
+        from sibyl_app import emojis
+        from tests.test_sibyl import FakeBot, StubRouter, temp_store
+        self.assertIn("sibyl_browse_go", emojis.names())
+        self.assertTrue(emojis.data_uri("sibyl_browse_go").startswith("data:image/gif;base64,R0lGOD"))
+        self.assertEqual(emojis.fmt("sibyl_browse_go", "5"), "<a:sibyl_browse_go:5>")
+        bot = FakeBot(temp_store(), StubRouter([]))
+        bot.emoji_place = lambda turn: "app"
+        bot.save_emojis("app", {"sibyl_browse": "1", "sibyl_browse_go": "2", "sibyl_done": "3"})
+        self.assertEqual(bot.emoji_for("browse", None, moving=True), "<a:sibyl_browse_go:2>")
+        self.assertEqual(bot.emoji_for("browse", None), "<:sibyl_browse:1>")
+        self.assertEqual(bot.emoji_for("done", None, moving=True), "<:sibyl_done:3>")  # no animated one: the still one
+
+    def test_a_refused_gif_doesnt_stop_the_still_ones(self):
+        import asyncio
+        from sibyl_app import emojis
+        made = []
+
+        async def request(method, path, body):
+            if method == "GET":
+                return []
+            if body["image"].startswith("data:image/gif"):
+                raise RuntimeError("no animated emojis here")
+            made.append(body["name"])
+            return {"id": "1"}
+        ids = asyncio.run(emojis.sync(request, "/x", wanted=["sibyl_browse_go", "sibyl_search_go", "sibyl_done"]))
+        self.assertEqual((made, list(ids)), (["sibyl_done"], ["sibyl_done"]))

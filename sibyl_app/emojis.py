@@ -11,6 +11,7 @@ from pathlib import Path
 log = logging.getLogger("sibyl.emojis")
 ASSETS = Path(__file__).resolve().parent.parent / "assets" / "emoji"
 PREFIX = "sibyl_"
+MOVING = "_go"  # sibyl_<kind>_go.gif: the animated one, shown while that task is still running
 # custom emoji in message text, Discord's shape (Ember and Fluxer use it too): <:name:id> or <a:name:id>
 TOKEN = re.compile(r"<a?:(" + PREFIX + r"\w{1,26}):([A-Za-z0-9_-]{1,40})>")
 
@@ -23,20 +24,27 @@ def name_for(kind):
 
 
 def names():
-    """every emoji there is a picture for"""
-    return sorted(p.stem for p in ASSETS.glob(PREFIX + "*.png"))
+    """every emoji there is a picture for: the still ones first, then the animated ones (so a server that refuses GIFs
+    still gets every still one)"""
+    still = sorted(p.stem for p in ASSETS.glob(PREFIX + "*.png"))
+    return still + sorted(p.stem for p in ASSETS.glob(PREFIX + "*" + MOVING + ".gif"))
+
+
+def animated(name):
+    return str(name or "").endswith(MOVING)
 
 
 def png(name):
-    return (ASSETS / f"{name}.png").read_bytes()
+    """the picture's bytes (a GIF for the animated ones)"""
+    return (ASSETS / (f"{name}.gif" if animated(name) else f"{name}.png")).read_bytes()
 
 
 def data_uri(name):
-    return "data:image/png;base64," + base64.b64encode(png(name)).decode()
+    return f"data:image/{'gif' if animated(name) else 'png'};base64," + base64.b64encode(png(name)).decode()
 
 
 def fmt(name, eid):
-    return f"<:{name}:{eid}>" if name and eid else ""
+    return f"<{'a' if animated(name) else ''}:{name}:{eid}>" if name and eid else ""
 
 
 def learn(text):
@@ -47,21 +55,25 @@ def learn(text):
 
 async def sync(request, path, create=True, wanted=None):
     """make sure every emoji in `wanted` exists at `path` (a Discord-style emoji list: GET lists, POST {name, image} adds).
-    Lists first and skips names that are there already; stops adding at the first refusal (no permission, no room).
+    Lists first and skips names that are there already; after a refusal (no permission, no room) it stops adding that kind
+    (still or animated) but still tries the other.
     `request(method, path, body)` does the call. Returns {name: id} of the ones that exist now."""
     wanted = list(wanted or names())
     have = await request("GET", path, None)
     items = have.get("items", []) if isinstance(have, dict) else have or []
     ids = {e["name"]: str(e["id"]) for e in items if e.get("name") in wanted and e.get("id")}
     if create:
+        refused = set()  # "still" / "animated": after one refusal of a kind, don't try the rest of that kind
         for n in wanted:
-            if n in ids:
+            kind = "animated" if animated(n) else "still"
+            if n in ids or kind in refused:
                 continue
             try:
                 made = await request("POST", path, {"name": n, "image": data_uri(n)})
             except Exception as e:  # noqa: BLE001 - keep what we have; the rest is plain text
-                log.warning("adding emoji %s at %s failed, not trying the rest: %s", n, path, e)
-                break
+                log.warning("adding emoji %s at %s failed, not trying the other %s ones: %s", n, path, kind, e)
+                refused.add(kind)
+                continue
             if made and made.get("id"):
                 ids[n] = str(made["id"])
     return ids

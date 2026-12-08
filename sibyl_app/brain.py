@@ -85,8 +85,9 @@ class Steps:
             self.spoken.append(m)
 
     async def start(self, label, kind=None):
-        """sends "<icon> *label...*" and returns the handle done() edits. `kind` picks the icon ("search", "computer.run"...)."""
-        icon = self.bot.emoji_for(kind, self.turn)
+        """sends "<icon> *label...*" and returns the handle done() edits. `kind` picks the icon ("search", "computer.run"...):
+        its animated one while the task runs, the still one once done() edits the line."""
+        icon = self.bot.emoji_for(kind, self.turn, moving=True)
         try:
             handle = await self._line(icon, f"{label}...")
         except Exception as e:  # noqa: BLE001 - a status line is never worth failing the answer over

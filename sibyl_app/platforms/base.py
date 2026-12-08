@@ -454,14 +454,17 @@ class BotBase:
         self.store.set_emojis(self.row["id"], place, ids)
         self._emoji_ids[place] = dict(ids)
 
-    def emoji_for(self, kind, turn=None):
+    def emoji_for(self, kind, turn=None, moving=False):
         """the emoji to put in front of a status line for `kind` ("search", "computer.run", ...), or '' when this platform
-        or place has none"""
+        or place has none. `moving`: the animated one if there is one (a task still running), else the still one."""
         name = emojis.name_for(kind)
         place = self.emoji_place(turn) if name else ""
         if not place or self._refused_key(place, turn) in self.no_emoji:
             return ""
-        return emojis.fmt(name, self.emoji_ids(place).get(name))
+        ids = self.emoji_ids(place)
+        if moving and ids.get(name + emojis.MOVING):
+            return emojis.fmt(name + emojis.MOVING, ids[name + emojis.MOVING])
+        return emojis.fmt(name, ids.get(name))
 
     @staticmethod
     def _refused_key(place, turn):
