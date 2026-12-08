@@ -25,6 +25,7 @@ COMMANDS = {
     "memories": "what the bot remembers about you",
     "ping": "is the bot alive",
     "channels": "where i may talk in this server (managers: lock, allow, block, unblock, reset)",
+    "mode": "chat-only or full here (managers: chat, full, add 'server' for the whole server)",
 }
 
 # What each command's slash option is: (description, required). Not listed = the command takes nothing.
@@ -35,6 +36,7 @@ ARGS = {
     "remember": ("what to remember", True),
     "forget": ("what to forget", True),
     "channels": ("lock | allow #ch | block #ch | unblock #ch | reset (empty: show)", False),
+    "mode": ("chat | full | reset, then 'server' for the whole server (empty: show)", False),
 }
 
 CHANNEL_ID = re.compile(r"<#(\d+)>|\b(\d{5,25})\b")
@@ -174,6 +176,62 @@ class BotBase:
         self.store.set_pref(self.row["id"], key, "channels", rules if (only or block) else None)
         await ctx.answer("done. " + self.rules_text(rules))
 
+    # chat-only mode: no tools, just talking. A channel's own setting wins over its server's.
+    def chat_mode(self, turn):
+        """-> ('chat' | 'full', where it was set: 'channel' | 'server' | '')"""
+        if turn.is_dm:
+            return "full", ""
+        here = self.store.pref(self.row["id"], turn.scope, "mode")
+        if here:
+            return here, "channel"
+        key = server_key(turn)
+        there = self.store.pref(self.row["id"], key, "mode") if key else None
+        return (there, "server") if there else ("full", "")
+
+    def chat_only(self, turn):
+        return self.chat_mode(turn)[0] == "chat"
+
+    async def mode_command(self, ctx, args):
+        t = ctx.turn
+        key = server_key(t)
+        if not key:
+            await ctx.answer("that only works in a server", ephemeral=True)
+            return
+        words = str(args or "").lower().split()
+        whole = any(w in ("server", "guild", "all", "everywhere") for w in words)
+        word = next((w for w in words if w not in ("server", "guild", "all", "everywhere")), "")
+        mode, where = self.chat_mode(t)
+
+        def describe():
+            m, w = self.chat_mode(t)
+            what = "chat-only (no tools, just talking)" if m == "chat" else "full (all my tools)"
+            return f"here i'm {what}" + (f", set for this {w}" if w else "") + "."
+        if not word:
+            p = self.config.get("prefix") or ""
+            await ctx.answer(describe() + f"
+managers: `{p}mode chat` / `{p}mode full` for this channel, add `server` for the whole "
+                             f"server (`{p}mode chat server`), `{p}mode reset` to follow the server again.", ephemeral=True)
+            return
+        if not ctx.can_manage:
+            await ctx.answer("only people with Manage Server (and my owner) can change my mode", ephemeral=True)
+            return
+        target = key if whole else t.scope
+        if word in ("chat", "chatonly", "chat-only", "talk", "limited", "limit", "on"):
+            self.store.set_pref(self.row["id"], target, "mode", "chat")
+        elif word in ("full", "tools", "all", "normal", "off"):
+            # the server default is full anyway, so 'full server' just clears it
+            self.store.set_pref(self.row["id"], target, "mode", None if whole else "full")
+        elif word in ("reset", "clear", "default", "inherit"):
+            self.store.set_pref(self.row["id"], target, "mode", None)
+        else:
+            await ctx.answer("i know `chat`, `full` and `reset` (add `server` for the whole server)", ephemeral=True)
+            return
+        await ctx.answer("done. " + describe())
+
+    def blocked(self, turn):
+        """the owner blocked this person on the web UI's Reports page: no answers, ever (the owner can't be blocked)"""
+        return not turn.is_owner and self.store.is_blocked(turn.platform, turn.author_id)
+
     def should_answer(self, is_dm, mentioned, replied_to_me, named):
         mode = self.config.get("reply_mode") or "mention"
         if mode == "off":
@@ -223,9 +281,13 @@ class BotBase:
             await ctx.answer("pong")
         elif name == "channels":
             await self.channels_command(ctx, args)
+        elif name == "mode":
+            await self.mode_command(ctx, args)
         elif name == "ask":
             if not args:
                 await ctx.answer("ask me what?", ephemeral=True)
+            elif self.blocked(t):
+                await ctx.answer("i'm not answering you", ephemeral=True)
             elif not self.server_allows(t) and not ctx.can_manage:
                 await ctx.answer("this server's managers don't let me talk in this channel", ephemeral=True)
             else:
@@ -293,6 +355,8 @@ class BotBase:
         """whether to act on a message: a Decision, or None to stay quiet. With autonomy off this is the plain reply rules."""
         if not self.server_allows(turn):  # the server's managers locked or blocked this channel (owner pings too: their server)
             return None
+        if self.blocked(turn):
+            return None
         return await self.autonomy.gate(turn, mentioned, replied, named)
 
     async def answer_turn(self, turn, ctx=None, decision=None):
@@ -322,7 +386,8 @@ class BotBase:
             self.log.info("answered %s in %s with %s / %s%s", turn.author_name, turn.scope, meta.get("provider"), meta.get("model"),
                           f" ({', '.join(reply.notes)})" if reply.notes else "")
             await self.deliver(turn, reply, ctx)
-            self.autonomy.spoke(turn.scope, chr(10).join(reply.messages))
+            if not reply.skipped:
+                self.autonomy.spoke(turn.scope, chr(10).join(reply.messages))
 
     async def react(self, turn, emoji):
         """add a reaction to the message being answered; a refusal (no permission, an emoji the server doesn't know) is only logged"""
@@ -342,6 +407,9 @@ class BotBase:
         st = self.ai["style"]
         for emoji in list(dict.fromkeys(reply.reactions))[:2]:
             await self.react(turn, emoji)
+        if reply.skipped and ctx:  # a slash command must get some answer
+            await ctx.answer("(i'll pass on that one)", ephemeral=True)
+            return
         msgs = list(reply.messages)
         first = True
         if reply.ui:

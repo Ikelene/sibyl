@@ -462,6 +462,35 @@ class App:
         self.store.delete_memory(int(request.match_info["id"]))
         return web.json_response({"ok": True})
 
+    # ---- reports the AI filed, and the people it won't answer ----
+    async def reports(self, request):
+        status = request.query.get("status", "open")
+        return web.json_response({"reports": self.store.reports(None if status == "all" else status), "blocked": self.store.blocked()})
+
+    async def update_report(self, request):
+        """{"action": "dismiss" | "block" | "reopen"}. Block also closes every open report about that person."""
+        rid = int(request.match_info["id"])
+        b = await request.json()
+        rep = self.store.one("SELECT * FROM reports WHERE id = ?", (rid,))
+        if not rep:
+            raise ValueError("no such report")
+        action = b.get("action")
+        if action == "block":
+            self.store.block_user(rep["platform"], rep["user_id"], rep["user_name"], rep["reason"])
+            for r in self.store.reports("open", limit=1000):
+                if r["platform"] == rep["platform"] and r["user_id"] == rep["user_id"]:
+                    self.store.set_report_status(r["id"], "blocked")
+        elif action in ("dismiss", "reopen"):
+            self.store.set_report_status(rid, "dismissed" if action == "dismiss" else "open")
+        else:
+            raise ValueError("dismiss, block or reopen")
+        return web.json_response({"ok": True})
+
+    async def unblock(self, request):
+        b = await request.json()
+        self.store.unblock_user(str(b.get("platform") or ""), str(b.get("user_id") or ""))
+        return web.json_response({"ok": True})
+
     # ---- logs ----
     async def logs(self, request):
         q = request.query
@@ -568,6 +597,9 @@ async def serve(store, manager, router, updates, host, port):
     r.add_post("/api/memories", a.create_memory)
     r.add_put("/api/memories/{id}", a.update_memory)
     r.add_delete("/api/memories/{id}", a.delete_memory)
+    r.add_get("/api/reports", a.reports)
+    r.add_put("/api/reports/{id}", a.update_report)
+    r.add_post("/api/blocked/remove", a.unblock)
     r.add_get("/api/logs", a.logs)
     r.add_get("/api/settings", a.settings)
     r.add_put("/api/settings", a.save_settings)

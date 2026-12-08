@@ -15,6 +15,17 @@ def configured(settings):
     return bool(settings.get("email.host") and settings.get("email.from"))
 
 
+def address(settings):
+    """the bot's own email address ('' when no mail is set up): the From address, else the login if it looks like one"""
+    if not (configured(settings) or can_read(settings)):
+        return ""
+    for v in (settings.get("email.from"), settings.get("email.username")):
+        m = re.search(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", str(v or ""))
+        if m:
+            return m.group(0)
+    return ""
+
+
 def allowed(settings, to):
     raw = [a.strip().lower() for a in re.split(r"[,\s]+", settings.get("email.allowed") or "") if a.strip()]
     if not raw:

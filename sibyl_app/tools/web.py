@@ -1,10 +1,15 @@
 """Web search and page reading for the [search: ...] and [browse: ...] tags.
 
 Search uses a SearXNG instance when one is set in the web UI (Settings, its JSON API), otherwise DuckDuckGo's HTML page.
-Browsing refuses private, loopback and link-local addresses, so nobody in a chat can make the bot read your LAN."""
+Browsing refuses private, loopback and link-local addresses, so nobody in a chat can make the bot read your LAN.
+
+With SIBYL_EGRESS_ADDR set (the address of a VPN tunnel, see deploy/sandbox-net.sh) every fetch here binds to it, so the
+pages someone points the bot at see the tunnel's far end, never this machine's address. If the tunnel is down the bind
+fails and the fetch fails: there is no fallback to the normal route."""
 import asyncio
 import html
 import ipaddress
+import os
 import re
 import socket
 from urllib.parse import parse_qs, unquote, urlparse
@@ -14,6 +19,16 @@ from yarl import URL
 
 UA = "Mozilla/5.0 (compatible; SibylBot/2.0; +https://github.com/Ikelene/sibyl)"
 MAX_BYTES = 2_000_000
+EGRESS_ADDR = os.environ.get("SIBYL_EGRESS_ADDR", "").strip()
+
+
+def session(bind=True, **kw):
+    """an aiohttp session for fetches someone in a chat chose: bound to the VPN address when there is one"""
+    kw.setdefault("timeout", aiohttp.ClientTimeout(total=20))
+    kw.setdefault("headers", {"User-Agent": UA})
+    if bind and EGRESS_ADDR:
+        kw["connector"] = aiohttp.TCPConnector(local_addr=(EGRESS_ADDR, 0))
+    return aiohttp.ClientSession(**kw)
 
 
 async def search(query, searx_url="", n=6):
@@ -21,7 +36,9 @@ async def search(query, searx_url="", n=6):
     query = query.strip()[:300]
     if not query:
         return []
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20), headers={"User-Agent": UA}) as s:
+    # your own SearXNG on the LAN is reached directly (the tunnel only goes to the internet)
+    local = bool(searx_url) and not await asyncio.to_thread(_public, urlparse(searx_url).hostname or "")
+    async with session(bind=not local) as s:
         if searx_url:
             async with s.get(searx_url.rstrip("/") + "/search", params={"q": query, "format": "json"}) as r:
                 data = await r.json(content_type=None)
@@ -65,7 +82,7 @@ async def browse(url, max_chars=6000):
         host = urlparse(url).hostname or ""
         if not host or not await asyncio.to_thread(_public, host):
             raise ValueError("that address isn't a public website")
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20), headers={"User-Agent": UA}) as s:
+        async with session() as s:
             async with s.get(url, allow_redirects=False) as r:
                 if r.status in (301, 302, 303, 307, 308) and r.headers.get("Location"):
                     url = str(r.url.join(URL(r.headers["Location"])))

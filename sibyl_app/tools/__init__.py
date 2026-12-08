@@ -3,7 +3,7 @@ edmonton]. Tags work with every provider, local models included, where real func
 import re
 
 # one tag: [name: value] (or with () / {} / <>; models mix them up)
-TAG = re.compile(r"[\[({<]\s*(gif|ui|search|browse|email|inbox|mail|remember|forget|react)\s*[:=]\s*([^\])}>\n]{0,1500})[\])}>]", re.I)
+TAG = re.compile(r"[\[({<]\s*(gif|ui|search|browse|email|inbox|mail|remember|forget|react|report)\s*[:=]\s*([^\])}>\n]{0,1500})[\])}>]", re.I)
 
 # computer mode tags. Commands and file contents are full of brackets, quotes and newlines, so these don't use TAG:
 #   [run]                    [write: path]                one line instead:   [run: ls -la]
@@ -18,11 +18,13 @@ BLOCK = re.compile(r"^[ \t]*\[(run|write|browser)(?::[ \t]*([^\]\n]*))?\][ \t]*\
 UNCLOSED = re.compile(r"^[ \t]*\[(?:run|browser|write:[^\]\n|]*)\][ \t]*\n.*\Z", re.I | re.S | re.M)
 LINE = re.compile(r"^[ \t]*\[(run|write|read|clone|host|pr|unhost|sites|browser|attach)[ \t]*:[ \t]*(.+)\][ \t]*$", re.I | re.M)
 SITES = re.compile(r"^[ \t]*\[sites\][ \t]*$", re.I | re.M)  # [sites] needs no value
+# [skip] alone on a line: it chose to send nothing (the line itself goes with the other leftovers)
+SKIP = re.compile(r"^[ \t]*[\[({<]\s*(?:skip|no ?reply|ignore|silence)\s*[\])}>][ \t]*$", re.I | re.M)
 FENCE = re.compile(r"\A[ \t]*```[^\n]*\n(.*?)\n?```\s*\Z", re.S)
 
 # what a small model leaves when it gets a tag wrong: a line that is only [something], an unclosed [ui: ..., or the
 # tag word without its brackets ("ui: button - ...")
-LEFTOVER = re.compile(r"^\s*(?:\[[^\]\n]*\]?\s*|[\[({<]?\s*(?:gif|ui|search|browse|email|inbox|remember|forget)\s*[:=].*|[\[({<]\s*(?:react|run|write|read|clone|host|pr|unhost|sites|browser|attach)\s*[:=].*)$", re.I)
+LEFTOVER = re.compile(r"^\s*(?:\[[^\]\n]*\]?\s*|[\[({<]?\s*(?:gif|ui|search|browse|email|inbox|remember|forget|report)\s*[:=].*|[\[({<]\s*(?:react|run|write|read|clone|host|pr|unhost|sites|browser|attach)\s*[:=].*)$", re.I)
 
 
 def _body(text):
@@ -55,6 +57,11 @@ def find(text):
     blanked = BLOCK.sub(lambda m: " " * len(m.group(0)), text)  # a [search: x] inside code isn't a tag
     found = [(m.group(1).lower(), m.group(2).strip(), m.start(), m.end()) for m in TAG.finditer(blanked)]
     return sorted(found + _computer(text), key=lambda t: t[2])
+
+
+def skipped(text):
+    """True when the model wrote [skip]: no message goes out (a reaction still may)"""
+    return bool(SKIP.search(BLOCK.sub("", str(text or ""))))
 
 
 def split_write(value):

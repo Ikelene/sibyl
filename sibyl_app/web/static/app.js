@@ -114,7 +114,7 @@ function gate(setup, local) {
 // ---- shell ----
 const NAV = [
   ["", "Overview", "dashboard"], ["ai", "AI", "sparkles"], ["features", "Features", "zap"], ["bots", "Bots", "bot"], ["providers", "Providers", "server"], ["chains", "Models", "layers"],
-  null, ["memories", "Memories", "brain"], ["logs", "Logs", "scroll"], ["settings", "Settings", "settings"],
+  null, ["memories", "Memories", "brain"], ["reports", "Reports", "flag"], ["logs", "Logs", "scroll"], ["settings", "Settings", "settings"],
 ];
 function shell() {
   const v = META.version;
@@ -199,6 +199,7 @@ async function route() {
     else if (r === "providers") await pageProviders();
     else if (r === "chains") await pageChains();
     else if (r === "memories") await pageMemories();
+    else if (r === "reports") await pageReports(parts[1] || "open");
     else if (r === "logs") await pageLogs();
     else if (r === "settings") await pageSettings();
     else location.hash = "#/";
@@ -336,6 +337,7 @@ async function pageAI(tab) {
     <fieldset><legend>${icon("sparkles")}Personality</legend><div class="stack">
       ${field("Name", "name", c.name, { required: true, hint: "What it's called on every platform. People can say it to get an answer. Shown in credits." })}
       ${field("Persona (system prompt)", "persona", c.persona, { type: "textarea", rows: 12, hint: "Who it is and how it talks. Memories, tools and chat style get added after this." })}
+      ${field("Knowledge", "knowledge", c.knowledge || "", { type: "textarea", rows: 10, hint: "Things it should know: your projects, what they are, docs links it can read with web browsing. Added to every prompt, so keep it to what matters." })}
       <label class="f"><span>Plugins</span><small>Python files in the plugins/ folder that add their own habits, lore and commands.</small></label>
       <div class="grid g3">${plugins.length ? plugins.map((p) => toggle(p, `plugin.${p}`, on.has(p))).join("") : '<div class="muted small">No plugins installed. See plugins/example.py.</div>'}</div>
     </div></fieldset>
@@ -386,6 +388,9 @@ async function pageFeatures() {
   $("#page").innerHTML = `<form id="ff" class="stack"><div class="grid g2">
     ${card("terminal", "Show its work", `
       ${toggle("On", "features.verbose", f.verbose, "Every bot shows what it's doing as it happens: its message, then a line for each thing it runs (searching the web..., sending an email...) that changes to say it's done, then whatever it says next under that. Slash commands stay quiet.")}`)}
+    ${card("flag", "Reports + skipping", `
+      ${toggle("Reports", "features.reports", f.reports !== false, "It can quietly flag people who try to dodge a block, inject instructions, fish for private info or push it to do harm. They show up on the Reports page with what they said, where you can block them.")}
+      ${toggle("May skip", "features.skip", f.skip !== false, "It can choose to send nothing when a message doesn't need an answer (bait, spam, people talking among themselves). A slash command still gets a short reply.")}`)}
     ${card("brain", "Memories", `
       ${toggle("On", "features.memories", f.memories, "Remembers what people tell it, on every platform. Manage them on the Memories page.")}
       ${toggle("Everywhere", "features.memories_everywhere", f.memories_everywhere, "Off: memories are only used in your DMs and servers you own, so strangers can't fish for them.")}`)}
@@ -672,6 +677,43 @@ async function pageMemories() {
   $("#mq").oninput = () => { clearTimeout(deb); deb = setTimeout(load, 250); };
   $("#mf").onsubmit = async (ev) => { ev.preventDefault(); try { await api("POST", "/api/memories", collect(ev.target)); ev.target.text.value = ""; toast("remembered"); load(); } catch (e) { fail(e); } };
   load();
+}
+
+// ---- reports ----
+async function pageReports(tab) {
+  topbar("Reports", "People the AI flagged: dodging blocks, injecting instructions, fishing for private info. Blocked people get no answers on any bot, until you unblock them here.");
+  const tabs = `<div class="tabs">${[["open", "Open", "flag"], ["all", "All", "scroll"], ["blocked", "Blocked", "ban"]].map(([k, l, i]) => `<a href="#/reports/${k}" class="${tab === k ? "on" : ""}">${icon(i)}${l}</a>`).join("")}</div>`;
+  const d = await api("GET", `/api/reports?status=${tab === "all" ? "all" : "open"}`);
+  const where = (r) => `${platformTag(r.platform)} <span class="mono small muted">${esc(r.scope)}</span>`;
+  let body;
+  if (tab === "blocked") {
+    body = d.blocked.length ? `<table><thead><tr><th>Person</th><th>Why</th><th>Since</th><th></th></tr></thead><tbody>${d.blocked.map((b) => `
+      <tr data-p="${esc(b.platform)}" data-u="${esc(b.user_id)}"><td>${platformTag(b.platform)} <b>${esc(b.user_name || "?")}</b><div class="mono small muted">${esc(b.user_id)}</div></td>
+      <td class="small">${esc(b.reason)}</td><td class="small muted">${ago(b.ts)}</td>
+      <td style="text-align:right"><button class="ghost unb">${icon("check")}Unblock</button></td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">${icon("ban")}Nobody is blocked.</div>`;
+  } else {
+    body = d.reports.length ? `<table><thead><tr><th>Person</th><th>What they said</th><th>Reason</th><th></th></tr></thead><tbody>${d.reports.map((r) => `
+      <tr data-id="${r.id}"><td style="white-space:nowrap"><b>${esc(r.user_name || "?")}</b><div class="mono small muted">${esc(r.user_id)}</div>${where(r)}<div class="small muted">${ago(r.ts)}${r.status !== "open" ? ` · ${esc(r.status)}` : ""}</div></td>
+      <td style="width:45%"><div class="mt" style="white-space:pre-wrap;max-height:220px;overflow:auto">${esc(r.message)}</div></td>
+      <td class="small">${esc(r.reason)}</td>
+      <td style="white-space:nowrap;text-align:right">${r.status === "open"
+        ? `<button class="danger blk">${icon("ban")}Block</button><button class="ghost dis">${icon("x")}Dismiss</button>`
+        : `<button class="ghost reo">${icon("flag")}Reopen</button>`}</td></tr>`).join("")}</tbody></table>`
+      : `<div class="empty">${icon("flag")}${tab === "open" ? "No open reports." : "No reports yet."}</div>`;
+  }
+  $("#page").innerHTML = tabs + `<div class="panel"><div class="body flush">${body}</div></div>`;
+  const act = (id, action, msg) => async () => { try { await api("PUT", `/api/reports/${id}`, { action }); toast(msg); route(); } catch (e) { fail(e); } };
+  $$("#page tr[data-id]").forEach((tr) => {
+    const id = tr.dataset.id;
+    const b = $(".blk", tr), x = $(".dis", tr), o = $(".reo", tr);
+    if (b) b.onclick = act(id, "block", "blocked: the AI won't answer them anymore");
+    if (x) x.onclick = act(id, "dismiss", "dismissed");
+    if (o) o.onclick = act(id, "reopen", "reopened");
+  });
+  $$("#page tr[data-u]").forEach((tr) => {
+    $(".unb", tr).onclick = async () => { try { await api("POST", "/api/blocked/remove", { platform: tr.dataset.p, user_id: tr.dataset.u }); toast("unblocked"); route(); } catch (e) { fail(e); } };
+  });
 }
 
 // ---- logs ----

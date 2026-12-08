@@ -37,6 +37,13 @@ CREATE TABLE IF NOT EXISTS usage (
 CREATE INDEX IF NOT EXISTS usage_ts ON usage (ts);
 CREATE TABLE IF NOT EXISTS emojis (bot_id INTEGER NOT NULL, place TEXT NOT NULL, name TEXT NOT NULL, eid TEXT NOT NULL,
     PRIMARY KEY (bot_id, place, name));
+CREATE TABLE IF NOT EXISTS reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, bot_id INTEGER, platform TEXT NOT NULL, user_id TEXT NOT NULL,
+    user_name TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open');
+CREATE INDEX IF NOT EXISTS reports_status ON reports (status, id);
+CREATE TABLE IF NOT EXISTS blocked (platform TEXT NOT NULL, user_id TEXT NOT NULL, user_name TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '', ts REAL NOT NULL, PRIMARY KEY (platform, user_id));
 """
 
 DEFAULT_SETTINGS = {
@@ -83,6 +90,7 @@ DEFAULT_SETTINGS = {
 AI_DEFAULTS = {
     "name": "Sibyl",
     "persona": "You are Sibyl, a sharp, friendly AI that hangs out in this chat. You are helpful, a little witty, and you keep it real.",
+    "knowledge": "",          # things it should know (your projects, docs links...): added to every prompt
     "chain": "",              # chain name; '' = the first chain
     "ui_chain": "",           # the chain that writes Ember dynamic UI ('' = the main one)
     "web_chain": "",          # answers once search / browse results are in ('' = the main one)
@@ -128,6 +136,8 @@ AI_DEFAULTS = {
         "autonomy": False,    # chooses for itself whether to answer, react, or speak up
         "reactions": True,    # may react to messages with an emoji ([react: x])
         "verbose": False,      # show its work: each tool it runs gets a line in chat, edited when it finishes
+        "reports": True,       # may flag people (block dodging, prompt injection...) for the owner: Reports page
+        "skip": True,          # may choose to send nothing at all when a message doesn't need an answer
     },
     "plugins": "",            # comma-separated plugin names from plugins/
 }
@@ -366,6 +376,44 @@ class Store:
             self.db.execute("DELETE FROM emojis WHERE bot_id = ? AND place = ?", (bot_id, place))
             self.db.executemany("INSERT INTO emojis (bot_id, place, name, eid) VALUES (?,?,?,?)",
                                 [(bot_id, place, n, str(e)) for n, e in ids.items()])
+
+    # ---- reports the AI filed about people, and the people it won't answer ----
+    def add_report(self, bot_id, platform, user_id, user_name, scope, message, reason):
+        """one per person per channel while it's still open: a second flag adds its reason to the first"""
+        old = self.one("SELECT * FROM reports WHERE status = 'open' AND platform = ? AND user_id = ? AND scope = ?",
+                       (platform, str(user_id), scope))
+        if old:
+            msg = (old["message"] + "
+---
+" + message)[-4000:]
+            why = old["reason"] if reason in old["reason"] else (old["reason"] + "; " + reason)[:1000]
+            self.run("UPDATE reports SET message = ?, reason = ?, ts = ? WHERE id = ?", (msg, why, time.time(), old["id"]))
+            return old["id"]
+        return self.run("INSERT INTO reports (ts, bot_id, platform, user_id, user_name, scope, message, reason) VALUES (?,?,?,?,?,?,?,?)",
+                        (time.time(), bot_id, platform, str(user_id), user_name[:100], scope, message[:4000], reason[:1000]))
+
+    def reports(self, status="open", limit=200):
+        sql, args = "SELECT * FROM reports", []
+        if status:
+            sql += " WHERE status = ?"
+            args.append(status)
+        return self.q(sql + " ORDER BY id DESC LIMIT ?", args + [limit])
+
+    def set_report_status(self, rid, status):
+        self.run("UPDATE reports SET status = ? WHERE id = ?", (status, rid))
+
+    def block_user(self, platform, user_id, user_name="", reason=""):
+        self.run("INSERT INTO blocked (platform, user_id, user_name, reason, ts) VALUES (?,?,?,?,?) ON CONFLICT(platform, user_id) "
+                 "DO UPDATE SET user_name = excluded.user_name, reason = excluded.reason", (platform, str(user_id), user_name[:100], reason[:500], time.time()))
+
+    def unblock_user(self, platform, user_id):
+        self.run("DELETE FROM blocked WHERE platform = ? AND user_id = ?", (platform, str(user_id)))
+
+    def is_blocked(self, platform, user_id):
+        return self.one("SELECT 1 FROM blocked WHERE platform = ? AND user_id = ?", (platform, str(user_id))) is not None
+
+    def blocked(self):
+        return self.q("SELECT * FROM blocked ORDER BY ts DESC")
 
     # ---- logs + usage ----
     def log(self, level, source, message, bot_id=None):
