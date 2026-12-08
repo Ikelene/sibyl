@@ -354,3 +354,56 @@ class CopyOutTests(unittest.TestCase):
         self.assertFalse(any(c[0] == "cp" for c in docker.calls))
         tar_call = next(c for c in docker.calls if "tar" in c)
         self.assertEqual(tar_call[-6:], ["tar", "-C", "/work", "-cf", "-", "jarvis-site"])
+
+
+class HostingNamesTests(unittest.TestCase):
+    def sites(self, d):
+        s = computer.Sites(Path(d) / "sites")
+        src = Path(d) / "src"
+        src.mkdir()
+        (src / "index.html").write_text("<h1>x</h1>")
+        return s, src
+
+    def test_names_owners_list_and_remove(self):
+        with tempfile.TemporaryDirectory() as d:
+            s, src = self.sites(d)
+            self.assertEqual(s.claim("My Cool Site!", "chat:a"), "my-cool-site")
+            s.install("my-cool-site", src, False, info={"scope": "chat:a", "source": "/work/site"})
+            self.assertEqual(s.claim("my-cool-site", "chat:a"), "my-cool-site")  # same chat may update it
+            with self.assertRaises(computer.ComputerError):
+                s.claim("my-cool-site", "chat:b")                               # another chat can't take it over
+            self.assertEqual(s.claim("my-cool-site", "chat:b", is_owner=True), "my-cool-site")
+            with self.assertRaises(computer.ComputerError):
+                s.claim("!", "chat:a")
+            listed = s.list()
+            self.assertEqual([(x["slug"], x["scope"], x["source"], x["files"]) for x in listed],
+                             [("my-cool-site", "chat:a", "/work/site", 1)])
+            with self.assertRaises(computer.ComputerError):
+                s.remove("my-cool-site", "chat:b")
+            self.assertEqual(s.remove("https://jarvis.x.com/my-cool-site/", "chat:a"), "my-cool-site")
+            self.assertEqual(s.list(), [])
+            with self.assertRaises(computer.ComputerError):
+                s.remove("nothing-here", "chat:a")
+
+    def test_an_empty_folder_is_not_hosted(self):
+        with tempfile.TemporaryDirectory() as d:
+            s, _ = self.sites(d)
+            empty = Path(d) / "empty"
+            empty.mkdir()
+            with self.assertRaises(computer.ComputerError):
+                s.install("e", empty, False)
+            self.assertFalse((Path(d) / "sites" / "e").exists())
+
+    def test_touch_keeps_the_owner(self):
+        with tempfile.TemporaryDirectory() as d:
+            s, src = self.sites(d)
+            s.install("k", src, False, info={"scope": "chat:a"})
+            s.touch("k")
+            self.assertEqual(s.meta("k")["scope"], "chat:a")
+
+    def test_tags(self):
+        found = tools.find("ok\n[host: /work/site | my-site]\n[sites]\n[unhost: old-one]\ndone")
+        self.assertEqual([(n, v) for n, v, _, _ in found], [("host", "/work/site | my-site"), ("sites", ""), ("unhost", "old-one")])
+        self.assertEqual(tools.split_host("/work/site | my-site"), ("/work/site", "my-site"))
+        self.assertEqual(tools.split_host("/work/site"), ("/work/site", ""))
+        self.assertEqual(tools.strip("ok\n[host: /work/site | my-site]\n[sites]\n[unhost: old-one]\ndone"), "ok\ndone")

@@ -11,16 +11,18 @@ TAG = re.compile(r"[\[({<]\s*(gif|ui|search|browse|email|remember|forget|react)\
 #   [/run]                   [/write]                                         [read: path]  [clone: url]  [host: dir]
 #                                                                             [pr: owner/repo | title | body]
 #   [browser] ... [/browser] a Playwright script, or one line [browser: https://address];  [attach: /work/shot.png] sends a file to the chat
-COMPUTER = ("run", "write", "read", "clone", "host", "pr", "browser", "attach")
+#   hosting: [host: path | name] (name optional)   [sites] lists what's online   [unhost: name] takes one down
+COMPUTER = ("run", "write", "read", "clone", "host", "pr", "sites", "unhost", "browser", "attach")
 BLOCK = re.compile(r"^[ \t]*\[(run|write|browser)(?::[ \t]*([^\]\n]*))?\][ \t]*\n(.*?)\n?[ \t]*\[/\1\][ \t]*$", re.I | re.S | re.M)
 # a block opener whose closing tag never came: [run] / [browser] alone, or [write: path] without a | (those with one are one-line tags)
 UNCLOSED = re.compile(r"^[ \t]*\[(?:run|browser|write:[^\]\n|]*)\][ \t]*\n.*\Z", re.I | re.S | re.M)
-LINE = re.compile(r"^[ \t]*\[(run|write|read|clone|host|pr|browser|attach)[ \t]*:[ \t]*(.+)\][ \t]*$", re.I | re.M)
+LINE = re.compile(r"^[ \t]*\[(run|write|read|clone|host|pr|unhost|sites|browser|attach)[ \t]*:[ \t]*(.+)\][ \t]*$", re.I | re.M)
+SITES = re.compile(r"^[ \t]*\[sites\][ \t]*$", re.I | re.M)  # [sites] needs no value
 FENCE = re.compile(r"\A[ \t]*```[^\n]*\n(.*?)\n?```\s*\Z", re.S)
 
 # what a small model leaves when it gets a tag wrong: a line that is only [something], an unclosed [ui: ..., or the
 # tag word without its brackets ("ui: button - ...")
-LEFTOVER = re.compile(r"^\s*(?:\[[^\]\n]*\]?\s*|[\[({<]?\s*(?:gif|ui|search|browse|email|remember|forget)\s*[:=].*|[\[({<]\s*(?:react|run|write|read|clone|host|pr|browser|attach)\s*[:=].*)$", re.I)
+LEFTOVER = re.compile(r"^\s*(?:\[[^\]\n]*\]?\s*|[\[({<]?\s*(?:gif|ui|search|browse|email|remember|forget)\s*[:=].*|[\[({<]\s*(?:react|run|write|read|clone|host|pr|unhost|sites|browser|attach)\s*[:=].*)$", re.I)
 
 
 def _body(text):
@@ -41,6 +43,9 @@ def _computer(text):
         if any(a <= m.start() < b for a, b in taken) or (name == "write" and "|" not in value):
             continue
         out.append((name, value, m.start(), m.end()))
+    for m in SITES.finditer(text):
+        if not any(a <= m.start() < b for a, b in taken):
+            out.append(("sites", "", m.start(), m.end()))
     return out
 
 
@@ -56,6 +61,12 @@ def split_write(value):
     """'path | content' -> (path, content)"""
     path, _, content = value.partition("|")
     return path.strip(), content[1:] if content.startswith(" ") else content
+
+
+def split_host(value):
+    """'path | name' -> (path, name or '')"""
+    path, _, name = str(value or "").partition("|")
+    return path.strip(), name.strip()
 
 
 def split_pr(value):
