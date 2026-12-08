@@ -141,3 +141,22 @@ class OwnerOnlyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_codex_models_come_from_its_own_cache(tmp_path):
+    import json
+    from sibyl_app import providers
+    (tmp_path / "models_cache.json").write_text(json.dumps({"models": [
+        {"slug": "gpt-6-sol", "visibility": "list", "priority": 7},
+        {"slug": "hidden-one", "visibility": "hide", "priority": 1},
+        {"slug": "gpt-6.2-sol", "visibility": "list", "priority": 1}]}))
+    assert providers.codex_models(str(tmp_path)) == ["default", "gpt-6.2-sol", "gpt-6-sol"]
+    assert providers.codex_models(str(tmp_path / "nope")) == ["default"]
+
+
+def test_codex_default_model_means_no_flag():
+    from sibyl_app.providers import Provider
+    p = Provider({"id": 1, "name": "c", "kind": "codex", "base_url": "", "keys": "[]", "extra": "{}", "enabled": 1})
+    assert "-m" not in p.codex_argv("codex", "default", "/w", "/w/o")
+    argv = p.codex_argv("codex", "gpt-6.2-sol", "/w", "/w/o")
+    assert argv[argv.index("-m") + 1] == "gpt-6.2-sol"

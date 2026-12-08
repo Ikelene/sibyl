@@ -31,7 +31,21 @@ KINDS = {
 }
 CLI_KINDS = ("claude_code", "codex")
 CLAUDE_MODELS = ["sonnet", "opus", "haiku", "claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"]
-CODEX_MODELS = ["gpt-5", "gpt-5-codex", "gpt-5-mini"]
+CODEX_DEFAULT = "default"  # = no -m: codex picks the account's own default model
+
+
+def codex_models(home=None):
+    """the models this ChatGPT account may use, read from codex's own cache (~/.codex/models_cache.json, written at login and
+    refreshed by codex itself), best first. Hard-coding names went stale: a ChatGPT login refuses plain API names like gpt-5."""
+    home = home or os.environ.get("CODEX_HOME") or os.path.join(os.path.expanduser("~"), ".codex")
+    try:
+        with open(os.path.join(home, "models_cache.json"), encoding="utf-8") as f:
+            models = json.load(f).get("models") or []
+    except (OSError, ValueError, AttributeError):
+        models = []
+    listed = sorted((m for m in models if isinstance(m, dict) and m.get("slug") and m.get("visibility", "list") == "list"),
+                    key=lambda m: m.get("priority", 999))
+    return [CODEX_DEFAULT] + [m["slug"] for m in listed]
 
 
 class ProviderError(Exception):
@@ -251,7 +265,7 @@ class Provider:
 
     def codex_argv(self, exe, model, workdir, outfile, images=()):
         argv = [exe, "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral", "--color", "never",
-                "-C", workdir, "-m", model, "-o", outfile]
+                "-C", workdir] + (["-m", model] if model and model != CODEX_DEFAULT else []) + ["-o", outfile]
         for path in images:
             argv += ["-i", path]
         return argv + ["-"]  # the prompt comes on stdin
@@ -284,7 +298,7 @@ class Provider:
         if self.kind == "claude_code":
             return list(CLAUDE_MODELS)
         if self.kind == "codex":
-            return list(CODEX_MODELS)
+            return codex_models()
         key = self.keys[0] if self.keys else None
         k = self.kind
         if k == "ollama":
