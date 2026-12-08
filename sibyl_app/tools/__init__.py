@@ -10,15 +10,17 @@ TAG = re.compile(r"[\[({<]\s*(gif|ui|search|browse|email|remember|forget|react)\
 #   any shell, many lines    the file's content                               [write: path | content]
 #   [/run]                   [/write]                                         [read: path]  [clone: url]  [host: dir]
 #                                                                             [pr: owner/repo | title | body]
-COMPUTER = ("run", "write", "read", "clone", "host", "pr")
-BLOCK = re.compile(r"^[ \t]*\[(run|write)(?::[ \t]*([^\]\n]*))?\][ \t]*\n(.*?)\n?[ \t]*\[/\1\][ \t]*$", re.I | re.S | re.M)
-UNCLOSED = re.compile(r"^[ \t]*\[(?:run|write)(?::[^\]\n]*)?\][ \t]*\n.*\Z", re.I | re.S | re.M)
-LINE = re.compile(r"^[ \t]*\[(run|write|read|clone|host|pr)[ \t]*:[ \t]*(.+)\][ \t]*$", re.I | re.M)
+#   [browser] ... [/browser] a Playwright script, or one line [browser: https://address];  [attach: /work/shot.png] sends a file to the chat
+COMPUTER = ("run", "write", "read", "clone", "host", "pr", "browser", "attach")
+BLOCK = re.compile(r"^[ \t]*\[(run|write|browser)(?::[ \t]*([^\]\n]*))?\][ \t]*\n(.*?)\n?[ \t]*\[/\1\][ \t]*$", re.I | re.S | re.M)
+# a block opener whose closing tag never came: [run] / [browser] alone, or [write: path] without a | (those with one are one-line tags)
+UNCLOSED = re.compile(r"^[ \t]*\[(?:run|browser|write:[^\]\n|]*)\][ \t]*\n.*\Z", re.I | re.S | re.M)
+LINE = re.compile(r"^[ \t]*\[(run|write|read|clone|host|pr|browser|attach)[ \t]*:[ \t]*(.+)\][ \t]*$", re.I | re.M)
 FENCE = re.compile(r"\A[ \t]*```[^\n]*\n(.*?)\n?```\s*\Z", re.S)
 
 # what a small model leaves when it gets a tag wrong: a line that is only [something], an unclosed [ui: ..., or the
 # tag word without its brackets ("ui: button - ...")
-LEFTOVER = re.compile(r"^\s*(?:\[[^\]\n]*\]?\s*|[\[({<]?\s*(?:gif|ui|search|browse|email|remember|forget)\s*[:=].*|[\[({<]\s*(?:react|run|write|read|clone|host|pr)\s*[:=].*)$", re.I)
+LEFTOVER = re.compile(r"^\s*(?:\[[^\]\n]*\]?\s*|[\[({<]?\s*(?:gif|ui|search|browse|email|remember|forget)\s*[:=].*|[\[({<]\s*(?:react|run|write|read|clone|host|pr|browser|attach)\s*[:=].*)$", re.I)
 
 
 def _body(text):

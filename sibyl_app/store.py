@@ -118,6 +118,7 @@ AI_DEFAULTS = {
         "web": False,
         "email": False,
         "computer": False,    # a sandboxed computer: runs code, clones repos, hosts sites, opens pull requests
+        "browser": True,      # with the computer on: a real headless browser in it ([browser], screenshots)
         "images": True,
         "autonomy": False,    # chooses for itself whether to answer, react, or speak up
         "reactions": True,    # may react to messages with an emoji ([react: x])

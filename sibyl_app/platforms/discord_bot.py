@@ -1,6 +1,7 @@
 """Discord, through discord.py. Needs the Message Content intent turned on in the Developer Portal."""
 import asyncio
 import base64
+import io
 
 import discord
 from discord import app_commands
@@ -161,6 +162,11 @@ class DiscordBot(BotBase):
         message = turn.extra.get("message")
         channel = message.channel if message else self.client.get_channel(int(turn.channel_id))
         return await channel.send(text[:2000])
+
+    async def send_file(self, turn, name, data, mime):
+        message = turn.extra.get("message")
+        channel = message.channel if message else self.client.get_channel(int(turn.channel_id))
+        await channel.send(file=discord.File(io.BytesIO(data), filename=name))
 
     @staticmethod
     def _emoji(message, emoji):

@@ -84,6 +84,13 @@ class Connection:
             payload["ui"] = ui
         return await self.req("POST", f"/channels/{channel_id}/messages", json=payload)
 
+    async def send_file(self, channel_id, name, data, mime):
+        """multipart upload, the Discord way: the message as payload_json and the file as files[0]"""
+        form = aiohttp.FormData()
+        form.add_field("payload_json", json.dumps({"content": "", "allowed_mentions": {"parse": []}}), content_type="application/json")
+        form.add_field("files[0]", data, filename=name, content_type=mime)
+        return await self.req("POST", f"/channels/{channel_id}/messages", data=form)
+
     async def typing(self, channel_id):
         with contextlib.suppress(Exception):
             await self.req("POST", f"/channels/{channel_id}/typing")
@@ -339,6 +346,9 @@ class GatewayBot(BotBase):
 
     async def send_text(self, turn, text):
         return await turn.extra["conn"].send(turn.channel_id, text)
+
+    async def send_file(self, turn, name, data, mime):
+        await turn.extra["conn"].send_file(turn.channel_id, name, data, mime)
 
     async def add_reaction(self, turn, emoji):
         """PUT /channels/:c/messages/:m/reactions/:emoji/@me (Ember and Fluxer): the emoji URL-encoded, a custom one as :name: or name:id"""

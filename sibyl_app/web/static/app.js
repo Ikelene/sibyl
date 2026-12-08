@@ -403,6 +403,7 @@ async function pageFeatures() {
       ${model("email", "Writes the email properly from the chat model's draft. Same as chat: the draft goes out as it is.")}`)}
     ${card("server", "Computer", `
       ${toggle("On", "features.computer", f.computer, "Gives it a sandboxed computer, for everyone who talks to it: it writes and runs code, clones repos, hosts what it makes and opens pull requests. Each conversation gets a throwaway container with no way onto your network. Set up Docker, hosting and GitHub under Settings, Computer.")}
+      ${toggle("Browser", "features.browser", f.browser !== false, "A real headless Chromium inside the sandbox (Playwright): it opens pages that need javascript, clicks and types through them, reads what they show and takes screenshots it can send into the chat. Only on while Computer is. It still can't reach your network.")}
       ${model("computer", "Drives the computer once it starts using it. A strong model works best here, like a Claude subscription provider. Same as chat: the chat model does it all.")}`)}
     ${card("sparkles", "Act on his own", `
       ${toggle("On", "features.autonomy", f.autonomy, "It chooses for itself: a ping is no longer forced. It can answer its name, a follow-up or anything it finds worth a word, react instead of replying, ignore a message, or speak up after a quiet while. Cheap checks run first, and only likely messages go to the model below.")}

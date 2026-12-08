@@ -274,6 +274,12 @@ class BotBase:
                 await ctx.answer(reply.gif)
             else:
                 await self.send_text(turn, reply.gif)
+        for name, data, mime in reply.files:
+            try:
+                await self.send_file(turn, name, data, mime)
+            except Exception as e:  # noqa: BLE001 - a platform that can't upload, or refused: say so instead of going quiet
+                self.log.warning("couldn't send file %s: %s", name, e)
+                await self.send_text(turn, f"(i made {name} but couldn't attach it here)")
 
     # ---- status-line emojis ----
     def emoji_place(self, turn):
@@ -327,6 +333,10 @@ class BotBase:
     async def edit_text(self, turn, handle, text):
         """change a message send_text sent. Platforms that can't, or a lost handle: the new text goes out as a new message."""
         await self.send_text(turn, text)
+
+    async def send_file(self, turn, name, data, mime):
+        """upload a file (bytes) into turn's channel. Platforms that can't, raise."""
+        raise NotImplementedError("this platform can't send files")
 
     async def add_reaction(self, turn, emoji):
         """put an emoji on the message `turn` answers. True when it went on. Platforms that can't: False."""

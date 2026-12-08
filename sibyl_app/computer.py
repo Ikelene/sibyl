@@ -35,6 +35,9 @@ MAX_SITE_BYTES = 20_000_000
 MAX_SITE_FILES = 500
 MAX_PR_FILES = 100
 MAX_PR_BYTES = 5_000_000
+MAX_ATTACH = 8_000_000      # bytes of a file the model can send into the chat
+ATTACH_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+                ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/plain", ".json": "application/json", ".csv": "text/csv"}
 
 # everything a container must not reach: the LAN and every other private or special range (deploy/sandbox-net.sh uses the same list)
 BLOCKED_RANGES = [ipaddress.ip_network(n) for n in (
@@ -128,6 +131,16 @@ class Docker:
             proc.kill()
             return 124, b"", b"timed out"
         return proc.returncode, out, err
+
+
+def _browse_script(value):
+    """a bare address becomes the script that opens it, prints the title and text and saves a screenshot; anything else is the script"""
+    value = str(value or "").strip()
+    if not value:
+        raise ComputerError("give the browser an address or a script")
+    if re.fullmatch(r"https?://\S+", value):
+        return "page.goto(" + repr(value) + ")\nprint('title:', page.title())\nprint(text())\nshot('screenshot')\n"
+    return value
 
 
 def _text(b, limit=MAX_OUTPUT):
@@ -328,6 +341,34 @@ class Sandbox:
         if code != 0:
             raise ComputerError("couldn't read it: " + _text(err, 300))
         return _text(out), full
+
+    async def browse(self, scope, script):
+        """run a Playwright script (or just a URL) in the sandbox's headless Chromium. The browser sits inside the container, so
+        it has the container's limits and no way onto the LAN. Returns (text for the model, exit code)."""
+        script = _browse_script(script)
+        async with self.lock(scope):
+            s = await self.ensure(scope)
+            code, out, err = await self._exec(s, "sibyl-browse", input=script.encode(), timeout=max(self.command_seconds, 90))
+        tail = f"\n[stopped: a browser run may take {max(self.command_seconds, 90)} seconds]" if code in (124, 137) else ""
+        body = _text(out + (b"\n" if out and err else b"") + err)
+        return f"{body}{tail}\n[exit code {code}]".strip(), code
+
+    async def fetch(self, scope, path):
+        """a file out of the container to send to the chat: (name, bytes, mime). Pictures, PDFs and text only, up to 8 MB."""
+        full = clean_path(path)
+        name = posixpath.basename(full)
+        mime = ATTACH_TYPES.get(posixpath.splitext(name)[1].lower())
+        if not mime:
+            raise ComputerError("only pictures, PDFs and text files can be attached (png, jpg, gif, webp, pdf, txt, md, json, csv)")
+        async with self.lock(scope):
+            s = await self.ensure(scope)
+            code, out, err = await self._exec(s, "sh", "-c", 'if [ -f "$1" ]; then head -c 8000001 -- "$1"; else exit 3; fi', "sh", full,
+                                              timeout=30, cap=MAX_ATTACH + 10)
+        if code != 0:
+            raise ComputerError("there's no such file to attach")
+        if len(out) > MAX_ATTACH:
+            raise ComputerError("that file is over 8 MB")
+        return name, out, mime
 
     async def clone(self, scope, url):
         repo, name = repo_from_url(url)
