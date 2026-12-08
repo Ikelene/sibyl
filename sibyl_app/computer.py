@@ -340,9 +340,11 @@ class Sandbox:
             s["repos"][repo.lower()] = dest
         return repo, dest
 
-    async def host(self, scope, path, sites):
-        """copy a file or folder out of the container into the static site folder (`sites` is a Sites)"""
+    async def host(self, scope, path, sites, name="", is_owner=False):
+        """copy a file or folder out of the container into the static site folder (`sites` is a Sites). `name` is the address
+        the AI picked (else a made-up one, kept for the same folder in this chat)."""
         full = clean_path(path)
+        chosen = sites.claim(name, scope, is_owner) if name else ""
         async with self.lock(scope):
             s = await self.ensure(scope)
             code, out, err = await self._exec(s, "sh", "-c", 'if [ -d "$1" ]; then echo dir; elif [ -f "$1" ]; then echo file; else echo none; fi; '
@@ -353,7 +355,7 @@ class Sandbox:
             count, kb = (int(rest[0]), int(rest[1])) if len(rest) >= 2 else (0, 0)
             if count > MAX_SITE_FILES or kb * 1024 > MAX_SITE_BYTES:
                 raise ComputerError(f"too big to host (at most {MAX_SITE_FILES} files and {MAX_SITE_BYTES // 1_000_000} MB)")
-            slug = s["sites"].get(full) or sites.new_slug(posixpath.basename(full))
+            slug = chosen or s["sites"].get(full) or sites.new_slug(posixpath.basename(full))
             s["sites"][full] = slug
             tmp = sites.root / f".incoming-{secrets.token_hex(4)}"
             tmp.mkdir(parents=True)
@@ -367,7 +369,8 @@ class Sandbox:
                 got = tmp / posixpath.basename(full)
                 if not got.exists():
                     raise ComputerError("couldn't copy it out: nothing came back")
-                entry = await asyncio.to_thread(sites.install, slug, got, kind == "file", posixpath.basename(full))
+                entry = await asyncio.to_thread(sites.install, slug, got, kind == "file", posixpath.basename(full),
+                                                {"scope": scope, "source": full})
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
         return slug, entry
@@ -446,8 +449,59 @@ class Sites:
         base = re.sub(r"[^a-z0-9]+", "-", str(label).lower()).strip("-")[:20] or "site"
         return f"{base}-{secrets.token_hex(4)}"
 
-    def install(self, slug, src, single_file, name="index.html"):
-        """-> the page to open ('' = the site's index). Replaces the site if it exists."""
+    @staticmethod
+    def clean_name(name):
+        """the name the AI picked -> a safe address part: a-z 0-9 and dashes, 2 to 40 long"""
+        slug = re.sub(r"[^a-z0-9]+", "-", str(name or "").lower()).strip("-")[:40].strip("-")
+        if len(slug) < 2:
+            raise ComputerError("pick a longer name (letters, numbers and dashes)")
+        return slug
+
+    def meta(self, slug):
+        try:
+            return json.loads((self.root / slug / ".meta.json").read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def may_change(self, slug, scope, is_owner=False):
+        """a site belongs to the chat that made it; the bot's owner may change any"""
+        if not (self.root / slug).is_dir():
+            return True
+        owner = self.meta(slug).get("scope")
+        return is_owner or not owner or owner == scope
+
+    def claim(self, name, scope, is_owner=False):
+        slug = self.clean_name(name)
+        if not self.may_change(slug, scope, is_owner):
+            raise ComputerError(f"the name '{slug}' is taken by a site from another chat: pick another name")
+        return slug
+
+    def list(self):
+        """-> [{slug, made, scope, source, files}] newest first"""
+        out = []
+        for d in self.root.iterdir():
+            if d.is_dir() and not d.name.startswith("."):
+                m = self.meta(d.name)
+                files = sum(1 for p in d.rglob("*") if p.is_file() and p.name != ".meta.json")
+                out.append({"slug": d.name, "made": m.get("made", d.stat().st_mtime), "scope": m.get("scope", ""),
+                            "source": m.get("source", ""), "files": files})
+        return sorted(out, key=lambda x: -x["made"])
+
+    def remove(self, name, scope, is_owner=False):
+        slug = re.sub(r"[^a-z0-9-]+", "", str(name or "").lower().rstrip("/").rsplit("/", 1)[-1])
+        if not slug or not (self.root / slug).is_dir():
+            raise ComputerError(f"no site called '{name}' ([sites] lists them)")
+        if not self.may_change(slug, scope, is_owner):
+            raise ComputerError(f"'{slug}' was made in another chat, so only that chat or the owner can take it down")
+        shutil.rmtree(self.root / slug)
+        return slug
+
+    def _stamp(self, dest, info):
+        (dest / ".meta.json").write_text(json.dumps(dict({"made": time.time()}, **(info or {}))))
+
+    def install(self, slug, src, single_file, name="index.html", info=None):
+        """-> the page to open ('' = the site's index). Replaces the site if it exists. `info` goes into its .meta.json
+        (scope = the chat that owns it, source = the path it came from)."""
         dest = self.root / slug
         if dest.exists():
             shutil.rmtree(dest)
@@ -456,7 +510,7 @@ class Sites:
         if single_file:
             name = re.sub(r"[^A-Za-z0-9._-]", "_", name).lstrip(".") or "index.html"
             shutil.copy2(src, dest / name)
-            (dest / ".meta.json").write_text(json.dumps({"made": time.time()}))
+            self._stamp(dest, info)
             return "" if name == "index.html" else name
         n = 0
         for p in sorted(Path(src).rglob("*")):
@@ -468,15 +522,19 @@ class Sites:
                 break
             (dest / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, dest / rel)
+        if n == 0:
+            shutil.rmtree(dest, ignore_errors=True)
+            raise ComputerError("that folder has no files in it, so there's nothing to put online (if you made them in an earlier "
+                                "chat, the sandbox has been reset since: write them again)")
         if not (dest / "index.html").exists():
             htmls = sorted(p.name for p in dest.glob("*.html"))
             entry = htmls[0] if htmls else ""
-        (dest / ".meta.json").write_text(json.dumps({"made": time.time()}))
+        self._stamp(dest, info)
         return entry
 
     def touch(self, slug):
         (self.root / slug).mkdir(exist_ok=True)
-        (self.root / slug / ".meta.json").write_text(json.dumps({"made": time.time()}))
+        self._stamp(self.root / slug, {k: v for k, v in self.meta(slug).items() if k != "made"})
 
     def prune(self, days=14, keep=100):
         """sites expire; and only the newest `keep` stay"""
