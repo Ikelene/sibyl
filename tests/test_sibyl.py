@@ -528,7 +528,7 @@ class EmojiTests(unittest.TestCase):
         from sibyl_app import emojis
         from sibyl_app.platforms.ember import EmberBot
         s = temp_store()
-        bot = EmberBot(s.bot(s.save_bot({"name": "S", "platform": "ember", "token": "t", "owner_id": "42", "config": {}})), s, StubRouter([]))
+        bot = EmberBot(s.bot(s.save_bot({"name": "S", "platform": "ember", "token": "t", "owner_id": "42", "config": {"ember": {"dms_discovery_url": ""}}})), s, StubRouter([]))
         conn = SimpleNamespace(label="chat.nookara.cc", dm_only=False)
         t = bot._turn(conn, {"author": {"id": "42"}, "guild_id": "3", "channel_id": "4"}, "")
         self.assertEqual(bot.emoji_for("search", t), "")
@@ -540,6 +540,34 @@ class EmojiTests(unittest.TestCase):
         self.assertEqual(emojis.learn("<:sibyl_done:e1> <a:sibyl_failed:e2>"), {"sibyl_done": "e1", "sibyl_failed": "e2"})
         dm = SimpleNamespace(label="nookara.cc", dm_only=True)
         self.assertEqual(bot.emoji_place(bot._turn(dm, {"author": {"id": "42"}, "channel_id": "9"}, "")), "")
+
+    def test_ember_uploads_personal_emojis_and_uses_them_everywhere(self):
+        from types import SimpleNamespace
+
+        from sibyl_app import emojis
+        from sibyl_app.platforms.ember import EmberBot
+        s = temp_store()
+        bot = EmberBot(s.bot(s.save_bot({"name": "S", "platform": "ember", "token": "t", "owner_id": "1",
+                                         "config": {"ember": {"dms_discovery_url": "https://nookara.cc/chat/api/discovery"}}})),
+                       s, StubRouter([]))
+
+        class Conn:
+            label, dm_only = "nookara.cc", True
+
+            def __init__(self):
+                self.calls = []
+
+            async def req(self, method, path, json=None):
+                self.calls.append((method, path))
+                return {"items": []} if method == "GET" else {"id": "e" + json["name"][-10:]}
+        conn = Conn()
+        asyncio.run(bot.sync_emojis(conn))
+        self.assertTrue(all(path == "/applications/@me/emojis" for _, path in conn.calls))
+        self.assertEqual(len(s.emojis(bot.row["id"], "ember")), len(emojis.names()))
+        other = SimpleNamespace(label="chat.velocityyy.dev", dm_only=False)
+        t = Turn(bot=bot, scope="ember:x:1", text="", author_id="2", author_name="a", guild_id="9", extra={"conn": other})
+        self.assertEqual(bot.emoji_place(t), "ember")
+        self.assertTrue(bot.emoji_for("search", t).startswith("<:sibyl_search:"))
 
     def test_fluxer_adds_emojis_only_in_the_owners_guilds(self):
         from sibyl_app import emojis

@@ -7,6 +7,7 @@ import json
 
 import aiohttp
 
+from .. import emojis
 from .base import COMMANDS, Ctx, slash_arg
 from .gateway import Connection, GatewayBot, origin_of
 
@@ -35,6 +36,7 @@ class EmberBot(GatewayBot):
         self.multi = bool(e.get("multi_instance", True))
         self.runs = {}
         self._gateways = {}  # discovery url -> the gateway it really names (hosts that redirect share one)
+        self._emojis_synced = False
 
     def _connect(self, key, discovery, dm_only=False):
         label = (origin_of(discovery) or discovery).split("://")[-1]
@@ -108,6 +110,9 @@ class EmberBot(GatewayBot):
         super().on_ready(conn)
         if not conn.dm_only:
             self.spawn(self._register(conn))
+        elif not self._emojis_synced:  # Nookara's own API: its icons as the bot's personal emojis, once per start
+            self._emojis_synced = True
+            self.spawn(self.sync_emojis(conn))
 
     async def _register(self, conn):
         names = list(COMMANDS.items()) + [(n, f"{n} ({self.row['name']})") for n in self.command_names() if n not in COMMANDS]
@@ -158,13 +163,32 @@ class EmberBot(GatewayBot):
             with contextlib.suppress(Exception):
                 await answer(f"something broke: {e}", ephemeral=True)
 
-    # ---- status-line emojis. Ember bots can't add or list emojis, so the owner adds the pictures in assets/emoji to a
-    # server and posts them once; the ids are learned per Ember host. Other servers need "Use external emojis" for them.
+    # ---- status-line emojis. With Nookara's DMs connection (dms_discovery_url) the bot uploads its icons as its own
+    # personal emojis there (Nookara's /applications/@me/emojis), and Ember shows a personal emoji in every server, DM and
+    # Ember host, so one set ("ember") is used everywhere; servers need "Use external emojis" for them. Without it, the owner
+    # adds the pictures to a server and posts them once, and the ids are learned per Ember host.
     def emoji_place(self, turn):
+        if self.dms_url:
+            return "ember"
         conn = (getattr(turn, "extra", None) or {}).get("conn")
         return f"ember:{conn.label}" if conn and not conn.dm_only else ""
 
+    async def sync_emojis(self, conn):
+        async def request(method, path, body):
+            return await conn.req(method, path, **({} if body is None else {"json": body}))
+        try:
+            ids = await emojis.sync(request, "/applications/@me/emojis")
+        except Exception as e:  # noqa: BLE001 - no icons then, the status lines still go out
+            self.log.warning("couldn't set up the status-line emojis on %s: %s", conn.label, e)
+            return
+        if ids != self.emoji_ids("ember"):
+            self.save_emojis("ember", ids)
+        self.log.info("status-line emojis ready: %d of %d (personal emojis on %s)", len(ids), len(emojis.names()), conn.label)
+
     def emoji_help(self):
+        if self.dms_url:
+            return ("my icons are my own personal emojis on Nookara, so they work everywhere on Ember. a server just has to "
+                    "give me the \"Use external emojis\" permission for me to show them.")
         return ("Ember bots can't upload emojis: add the PNGs from Sibyl's assets/emoji folder to a server on this Ember (keep their "
                 "names), then post them all in one message. i pick up the ids from that. other servers need the "
                 "\"Use external emojis\" permission for me to show them.")
