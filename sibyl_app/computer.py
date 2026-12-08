@@ -58,6 +58,36 @@ class ComputerError(Exception):
     """something the model should hear about, in plain words"""
 
 
+def untar_safe(data, dest, max_files=MAX_SITE_FILES, max_bytes=MAX_SITE_BYTES):
+    """unpack a tar stream from a sandbox into `dest`. The sandbox is untrusted, so only plain files and folders come out: no links,
+    devices or absolute or ../ paths, and the file count and size are capped."""
+    import io
+    import tarfile
+    dest = Path(dest).resolve()
+    files = total = 0
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
+        for m in tar:
+            parts = [p for p in m.name.replace("\\", "/").split("/") if p not in ("", ".")]
+            if not parts or m.name.startswith("/") or ".." in parts or any("\x00" in p for p in parts):
+                continue
+            target = dest.joinpath(*parts)
+            try:
+                target.resolve().relative_to(dest)
+            except ValueError:
+                continue
+            if m.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif m.isfile():
+                files += 1
+                total += m.size
+                if files > max_files or total > max_bytes:
+                    raise ComputerError(f"too big to host (at most {max_files} files and {max_bytes // 1_000_000} MB)")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(m) as src, open(target, "wb") as out:
+                    shutil.copyfileobj(src, out)
+            # links, devices, fifos: skipped
+
+
 # ---------------------------------------------------------------- docker
 class Docker:
     """every call to the docker CLI goes through here (and nowhere else), so tests can replace it."""
@@ -328,10 +358,16 @@ class Sandbox:
             tmp = sites.root / f".incoming-{secrets.token_hex(4)}"
             tmp.mkdir(parents=True)
             try:
-                code, _, err = await self.docker.run("cp", f"{s['name']}:{full}", str(tmp / "x"), timeout=60)
+                # `docker cp` can't see into /work (a tmpfs mount), so the files come out as a tar stream instead
+                code, out, err = await self._exec(s, "tar", "-C", posixpath.dirname(full) or "/", "-cf", "-", posixpath.basename(full),
+                                                  timeout=60, cap=MAX_SITE_BYTES * 2)
                 if code != 0:
                     raise ComputerError("couldn't copy it out: " + _text(err, 300))
-                entry = await asyncio.to_thread(sites.install, slug, tmp / "x", kind == "file", posixpath.basename(full))
+                await asyncio.to_thread(untar_safe, out, tmp)
+                got = tmp / posixpath.basename(full)
+                if not got.exists():
+                    raise ComputerError("couldn't copy it out: nothing came back")
+                entry = await asyncio.to_thread(sites.install, slug, got, kind == "file", posixpath.basename(full))
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
         return slug, entry

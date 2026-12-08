@@ -291,3 +291,66 @@ class FeaturesCardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _tar(entries):
+    """entries: (name, bytes) for files, (name, None) for a folder, (name, '->target') for a symlink"""
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for name, data in entries:
+            info = tarfile.TarInfo(name)
+            if data is None:
+                info.type = tarfile.DIRTYPE
+                tar.addfile(info)
+            elif isinstance(data, str):
+                info.type, info.linkname = tarfile.SYMTYPE, data[2:]
+                tar.addfile(info)
+            else:
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+class CopyOutTests(unittest.TestCase):
+    def test_untar_keeps_only_plain_files_inside(self):
+        with tempfile.TemporaryDirectory() as d:
+            data = _tar([("site", None), ("site/index.html", b"<h1>hi</h1>"), ("site/css/a.css", b"x"),
+                         ("site/evil", "->/etc/passwd"), ("../escape.txt", b"no"), ("/abs.txt", b"no"), ("site/../../up.txt", b"no")])
+            computer.untar_safe(data, d)
+            root = Path(d)
+            self.assertEqual((root / "site/index.html").read_bytes(), b"<h1>hi</h1>")
+            self.assertTrue((root / "site/css/a.css").is_file())
+            self.assertFalse((root / "site/evil").exists())
+            self.assertFalse((root.parent / "escape.txt").exists())
+            self.assertFalse((root / "abs.txt").exists())
+            self.assertFalse((root.parent.parent / "up.txt").exists())
+
+    def test_untar_caps_the_size(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(computer.ComputerError):
+                computer.untar_safe(_tar([("a", b"1"), ("b", b"2"), ("c", b"3")]), d, max_files=2)
+
+    def test_host_streams_a_tar_instead_of_docker_cp(self):
+        """/work is a tmpfs, which docker cp can't read: hosting has to work through docker exec + tar"""
+        class TarDocker(FakeDocker):
+            async def run(self, *args, input=None, timeout=60, cap=0):
+                a = [str(x) for x in args]
+                if a[0] == "exec" and "sh" in a and "-c" in a:
+                    self.calls.append(a)
+                    return 0, b"dir 1 4\n", b""
+                if a[0] == "exec" and "tar" in a:
+                    self.calls.append(a)
+                    return 0, _tar([("jarvis-site", None), ("jarvis-site/index.html", b"<h1>hey</h1>")]), b""
+                return await super().run(*args, input=input, timeout=timeout, cap=cap)
+        docker = TarDocker()
+        box = box_with(docker)
+        with tempfile.TemporaryDirectory() as d:
+            s = computer.Sites(Path(d) / "sites")
+            slug, entry = asyncio.run(box.host("web:x", "/work/jarvis-site", s))
+            self.assertEqual((Path(d) / "sites" / slug / "index.html").read_bytes(), b"<h1>hey</h1>")
+            self.assertEqual(entry, "")
+        self.assertFalse(any(c[0] == "cp" for c in docker.calls))
+        tar_call = next(c for c in docker.calls if "tar" in c)
+        self.assertEqual(tar_call[-6:], ["tar", "-C", "/work", "-cf", "-", "jarvis-site"])
