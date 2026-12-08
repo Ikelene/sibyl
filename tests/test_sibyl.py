@@ -630,3 +630,53 @@ class InboxTests(unittest.TestCase):
         found = tools.find("one sec\n[inbox: recent]\n[mail: 7]")
         self.assertEqual([(n, v) for n, v, _, _ in found], [("inbox", "recent"), ("mail", "7")])
         self.assertEqual(tools.strip("one sec\n[inbox: recent]\n[mail: 7]"), "one sec")
+
+
+class ChannelRulesTests(unittest.TestCase):
+    """server managers (and the owner) lock, allow and block channels with the channels command, no web UI needed"""
+    def setUp(self):
+        from sibyl_app.platforms.base import Ctx
+        self.Ctx = Ctx
+        self.bot = FakeBot(temp_store(), StubRouter([]))
+        self.out = []
+
+    def turn(self, channel="10", guild="1"):
+        return Turn(bot=self.bot, scope=f"discord:{guild}:{channel}", text="", author_id="7", author_name="mod",
+                    guild_id=guild, channel_id=channel)
+
+    def run_cmd(self, args, channel="10", can=True, guild="1"):
+        async def answer(text, ephemeral=False):
+            self.out.append(text)
+        asyncio.run(self.bot.command(self.Ctx(self.turn(channel, guild), can, answer), "channels", args))
+        return self.out[-1]
+
+    def test_lock_allow_block_reset(self):
+        allows = lambda ch, g="1": self.bot.server_allows(self.turn(ch, g))  # noqa: E731
+        self.assertTrue(allows("10") and allows("11"))
+        self.run_cmd("lock")                                  # only the channel it was typed in
+        self.assertTrue(allows("10"))
+        self.assertFalse(allows("11"))
+        self.assertTrue(allows("11", g="2"))                  # other servers aren't touched
+        self.run_cmd("allow <#11> <#12>")
+        self.assertTrue(allows("11") and allows("12"))
+        self.run_cmd("block <#12>")
+        self.assertFalse(allows("12"))
+        self.run_cmd("reset")
+        self.assertTrue(allows("12") and allows("99"))
+        self.run_cmd("block", channel="13")                   # block where it's typed: a blacklist, rest stays open
+        self.assertFalse(allows("13"))
+        self.assertTrue(allows("14"))
+        self.run_cmd("unblock <#13>")
+        self.assertTrue(allows("13"))
+
+    def test_only_managers_change_it(self):
+        reply = self.run_cmd("lock", can=False)
+        self.assertIn("Manage Server", reply)
+        self.assertTrue(self.bot.server_allows(self.turn("11")))
+        self.assertIn("every channel", self.run_cmd("", can=False))  # anyone may look
+
+    def test_gate_stays_quiet_in_a_blocked_channel(self):
+        self.run_cmd("block")
+        decision = asyncio.run(self.bot.gate(self.turn("10"), True, False, False))
+        self.assertIsNone(decision)
+        self.assertIsNotNone(asyncio.run(self.bot.gate(self.turn("11"), True, False, False)))

@@ -3,6 +3,7 @@ messages with typing in between. A platform subclass only has to connect and imp
 import asyncio
 import logging
 import random
+import re
 import time
 
 from .. import autonomy, emojis, plugins, style
@@ -23,6 +24,7 @@ COMMANDS = {
     "forget": "make the bot forget something about you",
     "memories": "what the bot remembers about you",
     "ping": "is the bot alive",
+    "channels": "where i may talk in this server (managers: lock, allow, block, unblock, reset)",
 }
 
 # What each command's slash option is: (description, required). Not listed = the command takes nothing.
@@ -32,7 +34,24 @@ ARGS = {
     "model": ("chain to switch to (empty: show them)", False),
     "remember": ("what to remember", True),
     "forget": ("what to forget", True),
+    "channels": ("lock | allow #ch | block #ch | unblock #ch | reset (empty: show)", False),
 }
+
+CHANNEL_ID = re.compile(r"<#(\d+)>|\b(\d{5,25})\b")
+
+
+def server_key(turn):
+    """the server a turn is in, for its channel rules ('' in DMs): its scope without the channel. Scopes are
+    discord:<guild>:<channel> and ember|fluxer:<host>:<guild>:<channel>, so servers on different Ember hosts never mix."""
+    if turn.is_dm or not turn.guild_id:
+        return ""
+    return "server:" + str(turn.scope).rsplit(":", 1)[0]
+
+
+def channel_ids(args, here):
+    """'#a #b' or ids -> [ids]; nothing written means this channel"""
+    found = [a or b for a, b in CHANNEL_ID.findall(str(args or ""))]
+    return found or [str(here)]
 
 
 def slash_arg(name):
@@ -89,6 +108,72 @@ class BotBase:
         ids = [c.strip() for c in str(self.config.get("channels") or "").split(",") if c.strip()]
         return not ids or str(channel_id) in ids
 
+    # a server's own rules, set with the channels command by its managers (or the bot's owner): {"only": [...], "block": [...]}
+    def channel_rules(self, turn):
+        key = server_key(turn)
+        return (self.store.pref(self.row["id"], key, "channels") or {}) if key else {}
+
+    def server_allows(self, turn):
+        """whether this server's managers let it talk in turn's channel. DMs are always fine."""
+        rules = self.channel_rules(turn)
+        ch = str(turn.channel_id)
+        if ch in [str(c) for c in rules.get("block") or []]:
+            return False
+        only = [str(c) for c in rules.get("only") or []]
+        return not only or ch in only
+
+    def rules_text(self, rules):
+        only, block = rules.get("only") or [], rules.get("block") or []
+        if not only and not block:
+            return "i can talk in every channel here."
+        lines = []
+        if only:
+            lines.append("i only talk in " + ", ".join(f"<#{c}>" for c in only) + ".")
+        if block:
+            lines.append("i stay quiet in " + ", ".join(f"<#{c}>" for c in block) + ".")
+        return " ".join(lines)
+
+    async def channels_command(self, ctx, args):
+        t = ctx.turn
+        key = server_key(t)
+        if not key:
+            await ctx.answer("that only works in a server", ephemeral=True)
+            return
+        rules = self.channel_rules(t)
+        word, _, rest = str(args or "").strip().partition(" ")
+        word = word.lower()
+        if not word or word in ("show", "list"):
+            p = self.config.get("prefix") or ""
+            await ctx.answer(self.rules_text(rules) + f"\nmanagers: `{p}channels lock` (only here), `{p}channels allow #ch`, "
+                             f"`{p}channels block #ch`, `{p}channels unblock #ch`, `{p}channels reset`.", ephemeral=True)
+            return
+        if not ctx.can_manage:
+            await ctx.answer("only people with Manage Server (and my owner) can change where i talk", ephemeral=True)
+            return
+        only = [str(c) for c in rules.get("only") or []]
+        block = [str(c) for c in rules.get("block") or []]
+        ids = channel_ids(rest, t.channel_id)
+        if word in ("lock", "only"):
+            only, block = ids, [c for c in block if c not in ids]
+        elif word in ("allow", "whitelist", "add"):
+            only = only + [c for c in ids if c not in only]
+            block = [c for c in block if c not in ids]
+        elif word in ("disallow", "remove"):
+            only = [c for c in only if c not in ids]
+        elif word in ("block", "blacklist", "mute"):
+            block = block + [c for c in ids if c not in block]
+            only = [c for c in only if c not in ids]
+        elif word in ("unblock", "unmute"):
+            block = [c for c in block if c not in ids]
+        elif word in ("reset", "clear", "everywhere", "unlock"):
+            only, block = [], []
+        else:
+            await ctx.answer("i know `lock`, `allow`, `disallow`, `block`, `unblock` and `reset`", ephemeral=True)
+            return
+        rules = {"only": only[:100], "block": block[:100]}
+        self.store.set_pref(self.row["id"], key, "channels", rules if (only or block) else None)
+        await ctx.answer("done. " + self.rules_text(rules))
+
     def should_answer(self, is_dm, mentioned, replied_to_me, named):
         mode = self.config.get("reply_mode") or "mention"
         if mode == "off":
@@ -136,9 +221,13 @@ class BotBase:
             await ctx.answer(credits_text(self.ai.get("name") or self.row["name"]))
         elif name == "ping":
             await ctx.answer("pong")
+        elif name == "channels":
+            await self.channels_command(ctx, args)
         elif name == "ask":
             if not args:
                 await ctx.answer("ask me what?", ephemeral=True)
+            elif not self.server_allows(t) and not ctx.can_manage:
+                await ctx.answer("this server's managers don't let me talk in this channel", ephemeral=True)
             else:
                 t.text = args
                 await self.answer_turn(t, ctx=ctx)
@@ -202,6 +291,8 @@ class BotBase:
 
     async def gate(self, turn, mentioned, replied, named):
         """whether to act on a message: a Decision, or None to stay quiet. With autonomy off this is the plain reply rules."""
+        if not self.server_allows(turn):  # the server's managers locked or blocked this channel (owner pings too: their server)
+            return None
         return await self.autonomy.gate(turn, mentioned, replied, named)
 
     async def answer_turn(self, turn, ctx=None, decision=None):

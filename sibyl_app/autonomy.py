@@ -253,7 +253,8 @@ class Autonomy:
             return False  # nobody's around (and in a DM, only soon after they wrote)
         if c["spoke"] >= c["human"]:
             return False  # he spoke last: no talking to himself
-        if not c["dm"] and (not channel_ok(cfg, c["turn"].channel_id) or not self.bot.allowed_channel(c["turn"].channel_id)):
+        if not c["dm"] and (not channel_ok(cfg, c["turn"].channel_id) or not self.bot.allowed_channel(c["turn"].channel_id)
+                            or not self.bot.server_allows(c["turn"])):
             return False
         if in_quiet_hours(cfg, datetime.datetime.fromtimestamp(now, datetime.timezone.utc)):
             return False
