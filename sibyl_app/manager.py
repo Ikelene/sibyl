@@ -3,7 +3,7 @@ import asyncio
 import logging
 
 log = logging.getLogger("sibyl.manager")
-PLATFORMS = ("discord", "ember", "fluxer")
+PLATFORMS = ("discord", "ember", "fluxer", "nookara")
 
 
 def make(row, store, router):
@@ -17,6 +17,9 @@ def make(row, store, router):
     if p == "fluxer":
         from .platforms.fluxer import FluxerBot
         return FluxerBot(row, store, router)
+    if p == "nookara":
+        from .platforms.nookara import NookaraBot
+        return NookaraBot(row, store, router)
     raise ValueError(f"unknown platform {p}")
 
 

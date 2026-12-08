@@ -21,7 +21,7 @@ async def start_computer(store, data, args):
     from .sites import serve_sites
     box = sandbox_for(store)
     runner = await serve_sites(box.sites.root, lambda: store.settings().get("computer.host_domain") or "", args.host, args.sites_port)
-    if store.ai()["features"].get("computer"):
+    if any(store.ai(k)["features"].get("computer") for k in [""] + store.ai_keys()):
         try:
             await box.cleanup_leftovers()
         except Exception as e:  # noqa: BLE001 - no docker here is fine until someone uses computer mode

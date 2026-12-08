@@ -104,6 +104,9 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
 .tag.discord { border-color: rgba(88, 101, 242, .5); color: #4752C4; background: rgba(88, 101, 242, .08); }
 .tag.ember { border-color: rgba(232, 93, 36, .5); color: #C4501E; background: rgba(232, 93, 36, .08); }
 .tag.fluxer { border-color: rgba(124, 77, 230, .5); color: #6A3FD0; background: rgba(124, 77, 230, .08); }
+.tag.nookara { border-color: rgba(214, 63, 140, .5); color: #B8327A; background: rgba(214, 63, 140, .08); }
+.aipick { display: flex; gap: 6px; align-items: center; }
+.aipick select { min-width: 160px; }
 .tag.amber { border-color: rgba(47, 166, 90, .55); color: var(--amber-2); background: var(--amber-soft); }
 .tag.good { border-color: rgba(30, 158, 87, .55); color: var(--good); background: rgba(30, 158, 87, .1); }
 .tag.bad { border-color: rgba(211, 58, 82, .5); color: var(--bad); background: rgba(211, 58, 82, .08); }

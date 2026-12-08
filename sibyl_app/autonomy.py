@@ -307,7 +307,7 @@ class Autonomy:
             for i, m in enumerate(parts):
                 if i:
                     await asyncio.sleep(style.typing_delay(bot.ai["style"], m))
-                await bot.send_text(turn, m)
+                await bot.send_human(turn, m)
         day = local_now(self.cfg["timezone"], datetime.datetime.fromtimestamp(now or time.time(), datetime.timezone.utc)).date()
         self.daily[(scope, day)] = self.daily.get((scope, day), 0) + 1
         self.daily = {k: v for k, v in self.daily.items() if k[1] >= day - datetime.timedelta(days=1)}

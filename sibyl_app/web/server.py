@@ -330,25 +330,58 @@ class App:
         return web.json_response(self.store.history(bid, scope, 200))
 
     # ---- the AI (persona, models, style, features: shared by every bot) ----
+    def _ai_key(self, request):
+        key = request.query.get("key", "")
+        if key and key not in self.store.ai_keys():
+            raise web.HTTPNotFound(text="no AI with that key")
+        return key
+
     async def ai(self, request):
+        key = self._ai_key(request)
         if request.method == "PUT":
             body = await request.json()
             if not str(body.get("name") or "").strip():
                 raise ValueError("give the AI a name")
-            self.store.save_ai(body)
-            log.info("AI settings saved (every bot uses them from their next message)")
+            self.store.save_ai(body, key)
+            log.info("AI settings saved for %s (its bots use them from their next message)", key or "the main AI")
             return web.json_response({"ok": True})
-        return web.json_response(self.store.ai())
+        return web.json_response(self.store.ai(key))
+
+    async def ais(self, request):
+        """GET: every AI, the main one first. POST {name, copy?}: a new one (a copy of `copy`'s settings, or the defaults)"""
+        if request.method == "POST":
+            body = await request.json()
+            name = str(body.get("name") or "").strip()
+            if not name:
+                raise ValueError("give the AI a name")
+            base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:24] or "ai"
+            key, n = base, 2
+            while key in self.store.ai_keys():
+                key, n = f"{base}-{n}", n + 1
+            start = self.store.ai(str(body.get("copy") or "")) if body.get("copy") is not None else merged(AI_DEFAULTS, {})
+            self.store.save_ai(dict(start, name=name), key)
+            return web.json_response({"key": key})
+        return web.json_response(self.store.ais())
+
+    async def delete_ai(self, request):
+        key = request.match_info["key"]
+        users = [b["name"] for b in self.store.bots() if (b["config"].get("ai") or "") == key]
+        if users:
+            raise ValueError(f"these bots are this AI: {', '.join(users)}. point them at another one first")
+        self.store.delete_ai(key)
+        return web.json_response({"ok": True})
 
     async def playground(self, request):
         """talk to the AI from the web UI: no bot has to be running (own conversation, owner rights)"""
+        key = self._ai_key(request)
+        scope = f"web:playground:{key}" if key else "web:playground"
         body = await request.json()
         if body.get("reset"):
-            self.store.clear_history(0, "web:playground")
+            self.store.clear_history(0, scope)
             return web.json_response({"ok": True})
-        bot = WebBot({"id": 0, "name": self.store.ai()["name"], "platform": "web", "token": "", "owner_id": "web-owner",
-                      "enabled": True, "config": dict(BOT_DEFAULTS)}, self.store, self.router)
-        turn = Turn(bot=bot, scope="web:playground", text=str(body.get("text") or "")[:4000], author_id="web-owner",
+        bot = WebBot({"id": 0, "name": self.store.ai(key)["name"], "platform": "web", "token": "", "owner_id": "web-owner",
+                      "enabled": True, "config": dict(BOT_DEFAULTS, ai=key)}, self.store, self.router)
+        turn = Turn(bot=bot, scope=scope, text=str(body.get("text") or "")[:4000], author_id="web-owner",
                     author_name="owner (web UI)", is_dm=True, owner_space=True)
         try:
             reply = await bot.brain.respond(turn)
@@ -442,7 +475,8 @@ class App:
     async def memories(self, request):
         q = request.query
         bot = int(q["bot"]) if q.get("bot") else None
-        return web.json_response(self.store.memories(bot, q.get("scope") or None, q.get("q", ""), limit=int(q.get("limit", 500))))
+        return web.json_response(self.store.memories(bot, q.get("scope") or None, q.get("q", ""), limit=int(q.get("limit", 500)),
+                                                     ai=q.get("ai") if "ai" in q else None))
 
     async def create_memory(self, request):
         b = await request.json()
@@ -450,7 +484,7 @@ class App:
         if not text:
             raise ValueError("write the memory")
         mid = self.store.add_memory(int(b["bot_id"]) if b.get("bot_id") else None, str(b.get("scope") or "global"), text,
-                                    str(b.get("subject") or ""), source="web")
+                                    str(b.get("subject") or ""), source="web", ai=str(b.get("ai") or ""))
         return web.json_response({"id": mid})
 
     async def update_memory(self, request):
@@ -583,6 +617,8 @@ async def serve(store, manager, router, updates, host, port):
     r.add_route("*", "/api/bots/{id}/conversation", a.conversation)
     r.add_route("*", "/api/ai", a.ai)
     r.add_post("/api/ai/playground", a.playground)
+    r.add_route("*", "/api/ais", a.ais)
+    r.add_delete("/api/ais/{key}", a.delete_ai)
     r.add_get("/api/providers", a.providers)
     r.add_post("/api/providers", a.create_provider)
     r.add_put("/api/providers/{id}", a.update_provider)

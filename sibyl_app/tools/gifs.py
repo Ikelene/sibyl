@@ -62,6 +62,8 @@ class Library:
         self.ember_api = ember_api.rstrip("/")
         self.ember_token = ember_token
         self.klipy_key = klipy_key
+        self.user_api = ""    # a normal Nookara account: its own GIF search (Nookara's /chat/gifs, Klipy behind it)
+        self.user_token = ""
         self.saved = []   # [(name, url)]
         self.at = 0.0
         self.recent = deque(maxlen=12)
@@ -106,6 +108,19 @@ class Library:
         return random.choice(fresh or best) if best else None
 
     async def search(self, query):
+        if self.user_token:
+            try:
+                headers = {"Authorization": f"Bearer {self.user_token}", "User-Agent": "Mozilla/5.0 Ember"}
+                async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=8)) as s:
+                    async with s.get(self.user_api.rstrip("/") + "/chat/gifs", params={"q": query}) as r:
+                        if r.status == 200:
+                            found = [g["url"] for g in ((await r.json(content_type=None)) or {}).get("gifs") or [] if g.get("url")]
+                            if found:
+                                return found[:10]
+                        else:
+                            log.warning("nookara gif search HTTP %s", r.status)
+            except Exception as e:  # noqa: BLE001
+                log.warning("nookara gif search failed: %s", e)
         if self.ember_token:
             try:
                 found = [g["url"] for g in (await self._ember("/gifs/search", q=query))[:10] if g.get("url")]
@@ -142,7 +157,7 @@ class Library:
         return pick
 
     def available(self):
-        return bool(self.ember_token or self.klipy_key)
+        return bool(self.ember_token or self.klipy_key or self.user_token)
 
 
 def prompt(names, planned):

@@ -207,6 +207,31 @@ async function route() {
 }
 
 const platformTag = (p) => `<span class="tag ${esc(p)}">${esc(p)}</span>`;
+
+// ---- which AI the AI / Features / Memories pages show: the main one ('') or another personality ----
+let AIKEY = localStorage.getItem("sibyl.ai") || "";
+const aiQ = (sep = "?") => (AIKEY ? `${sep}key=${encodeURIComponent(AIKEY)}` : "");
+async function aiList() {
+  const list = await api("GET", "/api/ais");
+  if (!list.some((a) => a.key === AIKEY)) { AIKEY = ""; localStorage.removeItem("sibyl.ai"); }
+  return list;
+}
+function aiPicker(list) {
+  return `<div class="aipick" data-nodirty><select id="aisel" title="which AI">${list.map((a) => `<option value="${esc(a.key)}" ${a.key === AIKEY ? "selected" : ""}>${esc(a.name)}${a.key ? "" : " (main)"}</option>`).join("")}</select>
+    <button class="sm" id="ainew" type="button">${icon("plus")}New AI</button>${AIKEY ? `<button class="sm danger" id="aidel" type="button">${icon("trash")}</button>` : ""}</div>`;
+}
+function aiPickerWire() {
+  $("#aisel").onchange = (e) => { AIKEY = e.target.value; localStorage.setItem("sibyl.ai", AIKEY); route(); };
+  $("#ainew").onclick = async () => {
+    const name = prompt("Name of the new AI (a different personality a bot can be):");
+    if (!name) return;
+    try { const r = await api("POST", "/api/ais", { name }); AIKEY = r.key; localStorage.setItem("sibyl.ai", AIKEY); toast("made, now set it up"); route(); } catch (e) { fail(e); }
+  };
+  if ($("#aidel")) $("#aidel").onclick = async () => {
+    if (!confirm("Delete this AI and its memories? Bots must point at another AI first. This can't be undone.")) return;
+    try { await api("DELETE", `/api/ais/${encodeURIComponent(AIKEY)}`); AIKEY = ""; localStorage.removeItem("sibyl.ai"); toast("deleted"); route(); } catch (e) { fail(e); }
+  };
+}
 const statusDot = (s) => `<span class="dot ${esc(s)}" title="${esc(s)}"></span>`;
 
 // ---- overview ----
@@ -268,6 +293,7 @@ async function pageBots() {
 async function pageBot(id, tab) {
   const isNew = id === "new";
   const bots = isNew ? [] : await api("GET", "/api/bots");
+  AILIST = await api("GET", "/api/ais");
   const b = isNew ? { name: "", platform: "discord", token: "", owner_id: "", enabled: true, config: structuredClone(META.bot_defaults) } : bots.find((x) => String(x.id) === id);
   if (!b) throw new Error("that bot doesn't exist");
   topbar(isNew ? "Add a bot" : b.name, isNew ? "Connect the AI to a chat service." : `${platformTag(b.platform)} &nbsp; ${statusDot(b.status)} ${esc(b.status === "online" ? `online as ${b.user}` : b.error || b.status)}`,
@@ -279,13 +305,16 @@ async function pageBot(id, tab) {
   botForm(b, isNew);
 }
 
+let AILIST = [];
 function botForm(b, isNew) {
   const c = b.config;
+  const nk = c.nookara || { url: "https://nookara.cc", mobile: false, instances: "" };
   $("#tab").innerHTML = `<form id="bf" class="stack">
     <fieldset><legend>${icon("bot")}Account</legend><div class="grid g2">
       ${field("Name", "name", b.name, { required: true, hint: "A label for this account. People call it by the AI's name, or this one." })}
-      ${field("Platform", "platform", b.platform, { type: "select", options: [["discord", "Discord"], ["ember", "Ember"], ["fluxer", "Fluxer"]] })}
-      ${field("Bot token", "token", b.token, { type: "password", secret: true, required: isNew, hint: isNew ? "From the platform's developer settings." : "Leave as it is to keep the saved token." })}
+      ${field("Platform", "platform", b.platform, { type: "select", options: [["discord", "Discord"], ["ember", "Ember"], ["fluxer", "Fluxer"], ["nookara", "Nookara account (a person, not a bot)"]] })}
+      ${field("AI", "config.ai", c.ai || "", { type: "select", options: AILIST.map((a) => [a.key, a.key ? a.name : `${a.name} (main)`]), hint: "Which personality this account is. Make more on the AI page." })}
+      ${field("Token", "token", b.token, { type: "password", secret: true, required: isNew, hint: (isNew ? "A bot token from the platform's developer settings. For a Nookara account: the account's own sign-in token." : "Leave as it is to keep the saved token.") })}
       ${field("Owner ID", "owner_id", b.owner_id, { required: true, hint: "Your user ID on this platform. Your bot DMs you when a newer Sibyl is out, and you can always manage it." })}
       ${field("Owner username (Ember)", "config.owner_username", c.owner_username, { hint: "Ember instances give you a different ID on each one, so your username finds you everywhere." })}
       <div class="stack">${toggle("Running", "enabled", b.enabled, "Off: the bot stays signed out.")}${toggle("Tell me about updates", "config.notify_updates", c.notify_updates, "DM the owner once per new Sibyl version.")}</div>
@@ -302,6 +331,9 @@ function botForm(b, isNew) {
       ${field("Ember discovery URL", "config.ember.discovery_url", c.ember.discovery_url, { hint: "The primary Ember instance." })}
       ${field("Ember DMs discovery URL", "config.ember.dms_discovery_url", c.ember.dms_discovery_url, { hint: "Nookara's gateway, where bot DMs arrive. Empty: no DMs." })}
       ${toggle("Join every Ember install", "config.ember.multi_instance", c.ember.multi_instance, "Connects to every Ember server that installed the bot.")}
+      ${field("Nookara address", "config.nookara.url", nk.url, { hint: "Nookara account: where it signs in." })}
+      ${field("Nookara: more Ember instances", "config.nookara.instances", nk.instances || "", { placeholder: "https://chat.example.com", hint: "Nookara account: it opens every Ember instance it has joined, plus these (comma separated)." })}
+      ${toggle("Nookara: on its phone", "config.nookara.mobile", nk.mobile, "Nookara account: shows the phone icon next to its name.")}
       ${field("Fluxer discovery URL", "config.fluxer.discovery_url", c.fluxer.discovery_url)}
       ${field("Fluxer emoji server id", "config.fluxer.emoji_guild", c.fluxer.emoji_guild || "", { hint: "One community server for its function icons (sibyl_*). It adds them there (give it Manage Emojis) and uses that server's emojis in every server and DM. If Fluxer won't let it use them somewhere, status lines go out without icons. Empty: only your own servers, each its own. Discord needs nothing: it uploads them once to the app." })}
     </div></fieldset>
@@ -326,8 +358,10 @@ function botForm(b, isNew) {
 
 // ---- the AI: one persona, one set of features, shared by every bot ----
 async function pageAI(tab) {
-  const [c, chains] = await Promise.all([api("GET", "/api/ai"), api("GET", "/api/chains")]);
-  topbar(c.name || "AI", "Who the AI is and how it talks. Every bot (Discord, Ember, Fluxer) is this same AI, so change it once here.");
+  const list = await aiList();
+  const [c, chains] = await Promise.all([api("GET", "/api/ai" + aiQ()), api("GET", "/api/chains")]);
+  topbar(c.name || "AI", AIKEY ? "Another personality. Bots that pick it on their settings page are this AI, with its own memories." : "Who the AI is and how it talks. Every bot is this AI unless its settings pick another one.", aiPicker(list));
+  aiPickerWire();
   const tabs = `<div class="tabs">${[["settings", "Settings", "settings"], ["playground", "Playground", "chat"]].map(([k, l, i]) => `<a href="#/ai/${k}" class="${tab === k ? "on" : ""}">${icon(i)}${l}</a>`).join("")}</div>`;
   $("#page").innerHTML = tabs + `<div id="tab"></div>`;
   if (tab === "playground") return aiPlayground(c);
@@ -337,6 +371,7 @@ async function pageAI(tab) {
   $("#tab").innerHTML = `<form id="af" class="stack">
     <fieldset><legend>${icon("sparkles")}Personality</legend><div class="stack">
       ${field("Name", "name", c.name, { required: true, hint: "What it's called on every platform. People can say it to get an answer. Shown in credits." })}
+      ${field("Nicknames", "nicknames", c.nicknames || "", { placeholder: "dan, danny", hint: "Other names people call it, comma separated. Saying one counts like saying its name." })}
       ${field("Persona (system prompt)", "persona", c.persona, { type: "textarea", rows: 12, hint: "Who it is and how it talks. Memories, tools and chat style get added after this." })}
       ${field("Knowledge", "knowledge", c.knowledge || "", { type: "textarea", rows: 10, hint: "Things it should know: your projects, what they are, docs links it can read with web browsing. Added to every prompt, so keep it to what matters." })}
       <label class="f"><span>Plugins</span><small>Python files in the plugins/ folder that add their own habits, lore and commands.</small></label>
@@ -356,6 +391,10 @@ async function pageAI(tab) {
         <div>${toggle("lowercase", "style.lowercase", c.style.lowercase)}</div>
         ${field("Typing pause, shortest (s)", "style.typing_min", c.style.typing_min, { type: "number", step: "0.1", min: 0 })}
         ${field("Typing pause, longest (s)", "style.typing_max", c.style.typing_max, { type: "number", step: "0.1", min: 0 })}
+        <div>${toggle("No full stop at the end", "style.no_end_period", c.style.no_end_period)}</div>
+        ${field("Drops apostrophes (0-1)", "style.drop_apostrophes", c.style.drop_apostrophes || 0, { type: "number", step: "0.05", min: 0, max: 1, hint: "How often \"don't\" becomes \"dont\" in a message." })}
+        ${field("Typos (0-1 per word)", "style.typo_rate", c.style.typo_rate || 0, { type: "number", step: "0.005", min: 0, max: 1, hint: "At most one per message. 0.015 is a person on a keyboard." })}
+        ${field("Fixes its typos (0-1)", "style.fix_typos", c.style.fix_typos || 0, { type: "number", step: "0.05", min: 0, max: 1, hint: "How often it notices one and edits the message a few seconds later." })}
       </div>
     </div></fieldset>
 
@@ -366,7 +405,7 @@ async function pageAI(tab) {
     const f = collect(ev.target);
     f.plugins = Object.entries(f.plugin || {}).filter(([, v]) => v).map(([k]) => k).join(",");
     delete f.plugin;
-    try { await api("PUT", "/api/ai", deepMerge(c, f)); toast("saved, every bot uses it from the next message"); route(); } catch (e) { fail(e); }
+    try { await api("PUT", "/api/ai" + aiQ(), deepMerge(c, f)); toast("saved, its bots use it from the next message"); route(); } catch (e) { fail(e); }
   };
 }
 
@@ -379,8 +418,10 @@ function deepMerge(base, over) {
 
 // ---- features: what the AI can do, each with the model it uses ----
 async function pageFeatures() {
-  const [c, chains] = await Promise.all([api("GET", "/api/ai"), api("GET", "/api/chains")]);
-  topbar("Features", "What the AI can do, on every bot. A feature can use its own model chain, like a stronger model for writing emails.");
+  const list = await aiList();
+  const [c, chains] = await Promise.all([api("GET", "/api/ai" + aiQ()), api("GET", "/api/chains")]);
+  topbar(`Features${AIKEY ? `: ${c.name}` : ""}`, "What the AI can do, on every bot that is it. A feature can use its own model chain, like a stronger model for writing emails.", aiPicker(list));
+  aiPickerWire();
   const f = c.features;
   const a = c.autonomy;
   const chainOpts = [["", "same as chat"], ...chains.map((x) => [x.name, x.name])];
@@ -429,6 +470,11 @@ async function pageFeatures() {
         ${field("Never in these channels", "autonomy.deny", a.deny, { placeholder: "channel ids, comma separated" })}
       </div>
       ${toggle("Always answer the owner", "autonomy.owner_always", a.owner_always, "Its owner's pings and name always get an answer.")}`)}
+    ${card("pencil", "Edits its messages", `
+      ${toggle("On", "features.edits", f.edits, "It can change the last message it sent in a chat, like a person fixing what they wrote. Typo fixing is under the AI's chat style.")}`)}
+    ${card("chat", "Slang", `
+      ${toggle("On", "features.slang", f.slang, "Each reply it's shown a few gen z words (or the ones the person used) to work in.")}
+      ${field("Chance", "features.slang_chance", f.slang_chance ?? 0.6, { type: "number", step: "0.05", min: 0, max: 1, hint: "How often it's told to use one when nobody said any." })}`)}
     ${card("heart", "Reactions", `
       ${toggle("On", "features.reactions", f.reactions, "It may put an emoji on a message, instead of or on top of a reply. Needs the Add Reactions permission.")}`)}
     ${card("eye", "Pictures", `
@@ -437,7 +483,7 @@ async function pageFeatures() {
     </div><div class="row end"><button class="primary" type="submit">${icon("check")}Save</button></div></form>`;
   $("#ff").onsubmit = async (ev) => {
     ev.preventDefault();
-    try { await api("PUT", "/api/ai", deepMerge(c, collect(ev.target))); toast("saved, every bot uses it from the next message"); route(); } catch (e) { fail(e); }
+    try { await api("PUT", "/api/ai" + aiQ(), deepMerge(c, collect(ev.target))); toast("saved, its bots use it from the next message"); route(); } catch (e) { fail(e); }
   };
 }
 
@@ -447,7 +493,7 @@ function aiPlayground(c) {
     <form id="pgf" class="row" style="padding:14px 18px;border-top:1px solid var(--line)"><input name="text" placeholder="say something..." autocomplete="off" style="flex:1"><button class="primary">${icon("send")}Send</button></form></div>`;
   const chat = $("#pgchat");
   const add = (html, cls) => { const d = document.createElement("div"); d.className = cls; d.innerHTML = html; chat.appendChild(d); chat.scrollTop = chat.scrollHeight; return d; };
-  $("#pgreset").onclick = async () => { await api("POST", "/api/ai/playground", { reset: true }); chat.innerHTML = ""; toast("fresh start"); };
+  $("#pgreset").onclick = async () => { await api("POST", "/api/ai/playground" + aiQ(), { reset: true }); chat.innerHTML = ""; toast("fresh start"); };
   $("#pgf").onsubmit = async (ev) => {
     ev.preventDefault();
     const text = ev.target.text.value.trim();
@@ -456,7 +502,7 @@ function aiPlayground(c) {
     add(esc(text), "bubble me");
     const wait = add("...", "bubble bot");
     try {
-      const r = await api("POST", "/api/ai/playground", { text });
+      const r = await api("POST", "/api/ai/playground" + aiQ(), { text });
       wait.remove();
       r.messages.forEach((m) => add(esc(m), "bubble bot"));
       if (r.gif) add(`<img src="${esc(r.gif)}" alt="gif">`, "bubble bot");
@@ -643,7 +689,9 @@ async function pageChains() {
 
 // ---- memories ----
 async function pageMemories() {
-  topbar("Memories", "What the AI remembers, shared by every bot. People add them by telling it things, or with the remember command.");
+  const list = await aiList();
+  topbar("Memories", "What the AI remembers, shared by every bot that is it. Each AI has its own. People add them by telling it things, or with the remember command.", aiPicker(list));
+  aiPickerWire();
   $("#page").innerHTML = `
     <div class="panel" style="margin-bottom:16px"><header><h2>${icon("plus")}Add a memory</h2></header>
       <form class="body grid" id="mf" style="grid-template-columns:240px 1fr auto;align-items:end">
@@ -654,7 +702,7 @@ async function pageMemories() {
       <input id="mq" placeholder="search memories" style="max-width:320px"></div><span class="muted small" id="mcount"></span></header>
       <div class="body flush" id="ml"></div></div>`;
   const load = async () => {
-    const q = new URLSearchParams({ q: $("#mq").value });
+    const q = new URLSearchParams({ q: $("#mq").value, ai: AIKEY });
     const rows = await api("GET", `/api/memories?${q}`);
     $("#mcount").textContent = `${rows.length} shown`;
     $("#ml").innerHTML = rows.length ? `<table><thead><tr><th>Memory</th><th>About</th><th>Updated</th><th></th></tr></thead><tbody>${rows.map((m) => `
@@ -676,7 +724,7 @@ async function pageMemories() {
   };
   let deb;
   $("#mq").oninput = () => { clearTimeout(deb); deb = setTimeout(load, 250); };
-  $("#mf").onsubmit = async (ev) => { ev.preventDefault(); try { await api("POST", "/api/memories", collect(ev.target)); ev.target.text.value = ""; toast("remembered"); load(); } catch (e) { fail(e); } };
+  $("#mf").onsubmit = async (ev) => { ev.preventDefault(); try { await api("POST", "/api/memories", { ...collect(ev.target), ai: AIKEY }); ev.target.text.value = ""; toast("remembered"); load(); } catch (e) { fail(e); } };
   load();
 }
 

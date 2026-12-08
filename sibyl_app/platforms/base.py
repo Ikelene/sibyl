@@ -90,13 +90,20 @@ class BotBase:
         self.user_name = ""
         self.locks = {}
         self.recent = {}  # (scope, author) -> times it answered them, for the loop guard
+        self.last_sent = {}    # scope -> what send_text returned for its newest message there, for [edit: ...]
         self._emoji_ids = {}   # place -> {name: id}, read from the store once
         self.no_emoji = set()  # place|server that refused a message with our emojis (no "use external emojis"): plain there
 
     @property
+    def ai_key(self):
+        """which AI this account is ('' = the main one). One that was deleted falls back to the main one."""
+        key = str(self.config.get("ai") or "")
+        return key if key in self.store.ai_keys() else ""
+
+    @property
     def ai(self):
-        """the AI this bot is an integration of (global, read fresh so web UI changes count at once)"""
-        return self.store.ai()
+        """the AI this bot is an integration of (read fresh so web UI changes count at once)"""
+        return self.store.ai(self.ai_key)
 
     @property
     def plugins(self):
@@ -244,7 +251,8 @@ class BotBase:
 
     def named(self, text):
         words = str(text or "").lower().replace(",", " ").replace("?", " ").replace("!", " ").split()
-        return any(len(n) > 2 and n in words for n in {str(self.ai.get("name") or "").lower().strip(), self.row["name"].lower().strip()})
+        names = {str(self.ai.get("name") or ""), self.row["name"]} | set(str(self.ai.get("nicknames") or "").split(","))
+        return any(len(n) > 2 and n in words for n in (x.lower().strip() for x in names))
 
     # ---- commands ----
     def parse_prefix(self, text):
@@ -319,15 +327,15 @@ class BotBase:
             if not args:
                 await ctx.answer("remember what?", ephemeral=True)
             else:
-                self.store.add_memory(None, user_scope(t), args[:500], subject=t.author_name, source="command")
+                self.store.add_memory(None, user_scope(t), args[:500], subject=t.author_name, source="command", ai=self.ai_key)
                 await ctx.answer("got it, i'll remember that", ephemeral=True)
         elif name == "forget":
-            gone = self.store.memories(bid, user_scope(t), search=args[:100], limit=5) if args else []
+            gone = self.store.memories(bid, user_scope(t), search=args[:100], limit=5, ai=self.ai_key) if args else []
             for m in gone:
                 self.store.delete_memory(m["id"])
             await ctx.answer(f"forgot {len(gone)} thing{'s' if len(gone) != 1 else ''}" if gone else "i don't remember anything like that", ephemeral=True)
         elif name == "memories":
-            rows = self.store.memories(bid, user_scope(t), limit=20)
+            rows = self.store.memories(bid, user_scope(t), limit=20, ai=self.ai_key)
             await ctx.answer("what i remember about you:\n" + "\n".join(f"- {r['text']}" for r in rows) if rows else "i don't remember anything about you yet",
                              ephemeral=True)
         else:
@@ -400,6 +408,11 @@ class BotBase:
         if reply.skipped and ctx:  # a slash command must get some answer
             await ctx.answer("(i'll pass on that one)", ephemeral=True)
             return
+        if reply.edit:  # it changed its mind about what it sent last
+            try:
+                await self.edit_last(turn, reply.edit)
+            except Exception as e:  # noqa: BLE001
+                self.log.info("couldn't edit its last message: %s", e)
         msgs = list(reply.messages)
         first = True
         if reply.ui:
@@ -414,7 +427,7 @@ class BotBase:
             if ctx and first:
                 await ctx.answer(m)
             else:
-                await self.send_text(turn, m)
+                await self.send_human(turn, m)
             first = False
         if reply.gif:
             if not first and st.get("enabled"):
@@ -422,13 +435,43 @@ class BotBase:
             if ctx and first:
                 await ctx.answer(reply.gif)
             else:
-                await self.send_text(turn, reply.gif)
+                await self.send_gif(turn, reply.gif)
         for name, data, mime in reply.files:
             try:
                 await self.send_file(turn, name, data, mime)
             except Exception as e:  # noqa: BLE001 - a platform that can't upload, or refused: say so instead of going quiet
                 self.log.warning("couldn't send file %s: %s", name, e)
                 await self.send_text(turn, f"(i made {name} but couldn't attach it here)")
+
+    async def send_human(self, turn, text):
+        """send one message the way a person would: the AI's habits (no full stop, dont, a typo it may notice and fix)"""
+        st = self.ai["style"]
+        sent, fix = style.human(text, st) if st.get("enabled") else (text, None)
+        handle = await self.send_text(turn, sent)
+        if handle is not None:
+            self.last_sent[turn.scope] = (handle, text)
+        if fix and handle is not None:
+            await asyncio.sleep(random.uniform(1.5, 5))
+            try:
+                await self.edit_text(turn, handle, fix)
+            except Exception as e:  # noqa: BLE001 - the typo stays, like it would
+                self.log.info("couldn't fix a typo: %s", e)
+        return handle
+
+    async def send_gif(self, turn, url):
+        """a gif link; platforms that embed gifs differently override this"""
+        handle = await self.send_text(turn, url)
+        if handle is not None:
+            self.last_sent[turn.scope] = (handle, url)
+
+    async def edit_last(self, turn, text):
+        """[edit: ...]: change its newest message in this chat. Nothing to edit (restarted, never spoke): it goes out new."""
+        last = self.last_sent.get(turn.scope)
+        if not last:
+            await self.send_human(turn, text)
+            return
+        await self.edit_text(turn, last[0], text)
+        self.last_sent[turn.scope] = (last[0], text)
 
     # ---- status-line emojis ----
     def emoji_place(self, turn):

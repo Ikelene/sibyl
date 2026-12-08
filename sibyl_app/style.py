@@ -88,3 +88,62 @@ def typing_delay(style, text=""):
     lo, hi = float(style.get("typing_min", 0.6)), float(style.get("typing_max", 2.2))
     base = random.uniform(lo, max(lo, hi))
     return min(hi + 2, base + len(text) / 60)  # longer messages take a little longer to "type"
+
+
+# ---- human habits: what a person's thumbs do to a message (style.no_end_period, drop_apostrophes, typo_rate, fix_typos) ----
+_PROTECT = re.compile(r"(https?://\S+|<[^>\s]+>|@[\w.~-]+|:\w{1,32}:|`[^`]*`)")
+_KEYS = {
+    "q": "wa", "w": "qes", "e": "wrd", "r": "etf", "t": "ryg", "y": "tuh", "u": "yij", "i": "uok", "o": "ipl", "p": "ol",
+    "a": "qsz", "s": "awdz", "d": "sefx", "f": "drgc", "g": "fthv", "h": "gyjb", "j": "hukn", "k": "jilm", "l": "kop",
+    "z": "asx", "x": "zsdc", "c": "xdfv", "v": "cfgb", "b": "vghn", "n": "bhjm", "m": "njk",
+}
+_APOS = {"don't": "dont", "can't": "cant", "won't": "wont", "i'm": "im", "it's": "its", "that's": "thats", "didn't": "didnt",
+         "isn't": "isnt", "doesn't": "doesnt", "i've": "ive", "you're": "youre", "what's": "whats", "there's": "theres",
+         "wasn't": "wasnt", "i'll": "ill", "haven't": "havent", "aren't": "arent", "couldn't": "couldnt", "wouldn't": "wouldnt"}
+_APOS_RE = re.compile(r"\b(" + "|".join(re.escape(k) for k in _APOS) + r")\b", re.I)
+
+
+def _typo(word, rng):
+    i = rng.randrange(1, len(word) - 1)
+    kind = rng.random()
+    if kind < 0.35:
+        return word[:i] + word[i + 1] + word[i] + word[i + 2:]   # swapped letters
+    if kind < 0.6:
+        return word[:i] + word[i + 1:]                           # a dropped one
+    if kind < 0.75:
+        return word[:i] + word[i] + word[i:]                     # a doubled one
+    near = _KEYS.get(word[i].lower())
+    return word[:i] + rng.choice(near) + word[i + 1:] if near else word
+
+
+def human(text, st, rng=random):
+    """-> (what to send, the clean text to edit it to afterwards or None). Code blocks and long answers are left alone."""
+    if not st or _FENCE.search(text) or len(text) > 400:
+        return text, None
+    pieces = _PROTECT.split(text)
+    typo_rate = float(st.get("typo_rate") or 0)
+    drop = float(st.get("drop_apostrophes") or 0) and rng.random() < float(st.get("drop_apostrophes") or 0)
+    clean, typod, made = [], [], False
+    for i, piece in enumerate(pieces):
+        if i % 2 == 0:
+            if drop:
+                piece = _APOS_RE.sub(lambda m: _APOS[m.group(1).lower()], piece)
+            clean.append(piece)
+            if typo_rate and not made:
+                def maybe(m):
+                    nonlocal made
+                    w = m.group(0)
+                    if made or rng.random() >= typo_rate:
+                        return w
+                    t = _typo(w, rng)
+                    made = t != w
+                    return t
+                piece = re.sub(r"[A-Za-z]{4,}", maybe, piece)
+        else:
+            clean.append(piece)
+        typod.append(piece)
+    good, sent = "".join(clean).strip(), "".join(typod).strip()
+    if st.get("no_end_period"):
+        good, sent = (re.sub(r"(?<![.])\.$", "", s) for s in (good, sent))
+    fix = good if made and rng.random() < float(st.get("fix_typos") or 0) else None
+    return sent, fix

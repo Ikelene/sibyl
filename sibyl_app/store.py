@@ -97,8 +97,11 @@ DEFAULT_SETTINGS = {
 }
 
 # the AI itself: one personality, one set of models, features and memories, shared by every bot. Edited on the web UI's AI page.
+# The main AI is the `ai` setting; more AIs (other personalities, like a persona that passes for a normal user) live in the
+# `ais` setting under a short key, and a bot picks one with its `ai` config ('' = the main one).
 AI_DEFAULTS = {
     "name": "Sibyl",
+    "nicknames": "",          # other names people call it by, comma separated: saying one counts like saying its name
     "persona": "You are Sibyl, a sharp, friendly AI that hangs out in this chat. You are helpful, a little witty, and you keep it real.",
     "knowledge": "",          # things it should know (your projects, docs links...): added to every prompt
     "chain": "",              # chain name; '' = the first chain
@@ -130,6 +133,11 @@ AI_DEFAULTS = {
         "lowercase": False,
         "typing_min": 0.6,
         "typing_max": 2.2,
+        # human habits, applied to what goes out (whatever the model wrote)
+        "no_end_period": False,   # drop the full stop at the end of a message
+        "drop_apostrophes": 0.0,  # 0-1: how often "don't" becomes "dont" in a message
+        "typo_rate": 0.0,         # 0-1 per word, at most one typo per message
+        "fix_typos": 0.0,         # 0-1: how often it notices a typo and edits the message to fix it
     },
     "features": {
         "memories": True,
@@ -149,6 +157,9 @@ AI_DEFAULTS = {
         "reports": True,       # may flag people (block dodging, prompt injection...) for the owner: Reports page
         "skip": True,          # may choose to send nothing at all when a message doesn't need an answer
         "third_options": False,  # Jarvis's "secret third options": his replies swap hot/cold -> pord, accept/decline -> sicnorp, etc.
+        "slang": False,          # shown a few gen z slang words each reply (or the ones the person used) to work in
+        "slang_chance": 0.6,
+        "edits": False,          # may change its last message with [edit: new text], like a person fixing what they sent
     },
     "plugins": "",            # comma-separated plugin names from plugins/
 }
@@ -161,10 +172,13 @@ BOT_DEFAULTS = {
     "channels": "",           # comma-separated ids it may talk in ('' = everywhere)
     "owner_username": "",     # Ember: user ids differ per instance, so the owner is also known by username
     "notify_updates": True,
+    "ai": "",                 # which AI this account is: '' = the main one, else a key from the AIs list
     "ember": {"discovery_url": "https://chat.nookara.cc/bot/discovery", "multi_instance": True,
               "dms_discovery_url": "https://nookara.cc/chat/api/discovery"},
     "fluxer": {"discovery_url": "https://fluxer.app/.well-known/fluxer",
                "emoji_guild": ""},  # the one server holding its function icons, used everywhere (empty: per guild, owner's only)
+    # a Nookara account that is a normal user (not a bot): its sign-in token, then the Ember servers that account has joined
+    "nookara": {"url": "https://nookara.cc", "mobile": False, "instances": ""},
 }
 AI_KEYS = set(AI_DEFAULTS) - {"name"}
 
@@ -201,13 +215,36 @@ class Store:
             for r, cfg in old:
                 self.run("UPDATE bots SET config = ? WHERE id = ?", (json.dumps({k: v for k, v in cfg.items() if k not in AI_KEYS}), r["id"]))
             self.run("UPDATE memories SET bot_id = NULL")  # memories are the AI's, not one bot's
+        if not any(c["name"] == "ai" for c in self.q("PRAGMA table_info(memories)")):
+            self.run("ALTER TABLE memories ADD COLUMN ai TEXT NOT NULL DEFAULT ''")  # whose memory: '' = the main AI
 
-    # ---- the AI ----
-    def ai(self):
-        return merged(AI_DEFAULTS, self.get("ai", {}) or {})
+    # ---- the AIs ----
+    def ai(self, key=""):
+        """the AI `key` names ('' or one that's gone: the main one), with every default filled in"""
+        extra = (self.get("ais", {}) or {}).get(key) if key else None
+        return merged(AI_DEFAULTS, extra if extra is not None else (self.get("ai", {}) or {}))
 
-    def save_ai(self, ai):
-        self.set("ai", merged(AI_DEFAULTS, {k: v for k, v in (ai or {}).items() if k in AI_DEFAULTS}))
+    def save_ai(self, ai, key=""):
+        clean = merged(AI_DEFAULTS, {k: v for k, v in (ai or {}).items() if k in AI_DEFAULTS})
+        if not key:
+            self.set("ai", clean)
+            return
+        ais = self.get("ais", {}) or {}
+        ais[key] = clean
+        self.set("ais", ais)
+
+    def ai_keys(self):
+        return list((self.get("ais", {}) or {}).keys())
+
+    def ais(self):
+        """[{key, name}], the main AI first"""
+        return [{"key": "", "name": self.ai()["name"]}] + [{"key": k, "name": self.ai(k)["name"]} for k in self.ai_keys()]
+
+    def delete_ai(self, key):
+        ais = self.get("ais", {}) or {}
+        if key and ais.pop(key, None) is not None:
+            self.set("ais", ais)
+            self.run("DELETE FROM memories WHERE ai = ?", (key,))
 
     def q(self, sql, args=()):
         with self.lock:
@@ -315,11 +352,14 @@ class Store:
                 self.db.execute(f"DELETE FROM {t} = ?", (bid,))
 
     # ---- memories ----
-    def memories(self, bot_id=None, scope=None, search="", limit=500):
+    def memories(self, bot_id=None, scope=None, search="", limit=500, ai=None):
         sql, args = "SELECT * FROM memories WHERE 1=1", []
         if bot_id is not None:
             sql += " AND (bot_id = ? OR bot_id IS NULL)"
             args.append(bot_id)
+        if ai is not None:
+            sql += " AND ai = ?"
+            args.append(ai)
         if scope is not None:
             sql += " AND scope = ?"
             args.append(scope)
@@ -328,14 +368,15 @@ class Store:
             args += [f"%{search}%"] * 2
         return self.q(sql + " ORDER BY updated DESC LIMIT ?", args + [limit])
 
-    def add_memory(self, bot_id, scope, text, subject="", source="chat"):
+    def add_memory(self, bot_id, scope, text, subject="", source="chat", ai=""):
         now = time.time()
-        dupe = self.one("SELECT id FROM memories WHERE bot_id IS ? AND scope = ? AND lower(text) = lower(?)", (bot_id, scope, text))
+        dupe = self.one("SELECT id FROM memories WHERE bot_id IS ? AND ai = ? AND scope = ? AND lower(text) = lower(?)",
+                        (bot_id, ai or "", scope, text))
         if dupe:
             self.run("UPDATE memories SET updated = ? WHERE id = ?", (now, dupe["id"]))
             return dupe["id"]
-        return self.run("INSERT INTO memories (bot_id, scope, subject, text, source, created, updated) VALUES (?,?,?,?,?,?,?)",
-                        (bot_id, scope, subject, text, source, now, now))
+        return self.run("INSERT INTO memories (bot_id, scope, subject, text, source, created, updated, ai) VALUES (?,?,?,?,?,?,?,?)",
+                        (bot_id, scope, subject, text, source, now, now, ai or ""))
 
     def update_memory(self, mid, text, subject=None, scope=None):
         row = self.one("SELECT * FROM memories WHERE id = ?", (mid,))
