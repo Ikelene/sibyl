@@ -249,3 +249,32 @@ def test_the_model_sees_files_but_history_keeps_only_names():
     assert "print('hi')" in r.seen[0][1][-1]["content"]
     saved = s.history(bot.row["id"], "discord:1:2", 10)
     assert saved[0]["content"].endswith("(sent main.py)") and "print('hi')" not in saved[0]["content"]
+
+
+def test_it_leaves_other_peoples_pings_alone_and_goes_quiet_when_asked():
+    import asyncio
+    from test_sibyl import FakeBot, StubRouter, temp_store
+    from sibyl_app import autonomy
+    from sibyl_app.brain import Turn, quiet_seconds
+    assert autonomy.pings_someone_else("<@123> do u like the night") and autonomy.pings_someone_else("@Bit hi")
+    assert not autonomy.pings_someone_else("mail me at nat@example.com") and not autonomy.pings_someone_else("hi all")
+    s = temp_store()
+    ai = s.ai()
+    ai["features"]["autonomy"] = True
+    ai["autonomy"]["chatty"] = 100
+    ai["autonomy"]["quiet_start"] = ai["autonomy"]["quiet_end"] = ""
+    s.save_ai(ai)
+    r = StubRouter(['{"action": "reply"}', '{"action": "reply"}', "ok bro\n[quiet: 2h]", '{"action": "reply"}'])
+    bot = FakeBot(s, r)
+    t = lambda text, **kw: Turn(bot=bot, scope="discord:1:2", text=text, author_id="7", author_name="amp", guild_id="1", channel_id="2", **kw)  # noqa: E731
+    gate = lambda text, m=False, n=False: asyncio.run(bot.autonomy.gate(t(text), m, False, n, rng=lambda: 0.0))  # noqa: E731
+    assert gate("<@99> do u like staying up at night") is None   # someone else's ping
+    assert gate("<@99> what do you think jarvis", n=True) is not None  # ...unless it says its name
+    assert gate("anyone up?") is not None                        # chatty: it may join in
+    asyncio.run(bot.answer_turn(t("jarvis be quiet unless we talk to you")))
+    assert autonomy.is_quiet(bot, "discord:1:2")
+    assert gate("anyone up?") is None                            # quiet now
+    assert gate("yo", m=True) is not None                        # a ping still counts
+    assert not bot.autonomy.can_speak_unprompted("discord:1:2")
+    assert 7100 < quiet_seconds("2h") < 7300 and quiet_seconds("") == autonomy.QUIET_DEFAULT
+    assert quiet_seconds("forever") == autonomy.QUIET_MAX and 80000 < quiet_seconds("1 day") < 90000

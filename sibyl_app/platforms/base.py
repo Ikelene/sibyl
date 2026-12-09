@@ -23,6 +23,7 @@ COMMANDS = {
     "refresh": "forget this channel's conversation, so new tools and settings count at once",
     "clear-cache": "wipe everything i know about this chat (conversation, what i did, what i saw): a clean slate",
     "leave": "make me leave the voice channel i'm in, right now",
+    "quiet": "i only answer here when you talk to me (ping, reply or my name): how long, or off",
     "remember": "make the bot remember something about you",
     "forget": "make the bot forget something about you",
     "memories": "what the bot remembers about you",
@@ -40,6 +41,7 @@ ARGS = {
     "forget": ("what to forget", True),
     "channels": ("lock | allow #ch | block #ch | unblock #ch | reset (empty: show)", False),
     "mode": ("chat | full | reset, then 'server' for the whole server (empty: show)", False),
+    "quiet": ("how long, like 2h, tonight or 1 day; off to end it (empty: 2 hours)", False),
 }
 
 CHANNEL_ID = re.compile(r"<#(\d+)>|\b(\d{5,25})\b")
@@ -320,6 +322,17 @@ class BotBase:
             else:
                 self.store.set_pref(bid, t.scope, "chain", args)
                 await ctx.answer(f"this channel now uses **{args}**")
+        elif name in ("quiet", "shh", "hush"):
+            from ..brain import quiet_seconds
+            tz = autonomy.settings(self.ai)["timezone"]
+            if t.is_dm:
+                await ctx.answer("i only talk in DMs when you write to me anyway", ephemeral=True)
+            elif args.strip().lower() in ("off", "stop", "end", "no"):
+                autonomy.set_quiet(self, t.scope, 0)
+                await ctx.answer("ok, back to normal here")
+            else:
+                end = autonomy.set_quiet(self, t.scope, quiet_seconds(args, tz))
+                await ctx.answer(f"ok, quiet here until {wake.say_when(end, tz)} unless you talk to me")
         elif name in ("leave", "leavevc", "leave-vc", "disconnect"):
             await ctx.answer(await self.force_leave(t))
         elif name in ("reset", "refresh", "clear-cache", "clearcache", "clear"):

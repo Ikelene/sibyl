@@ -91,6 +91,38 @@ def in_quiet_hours(cfg, now=None):
     return a <= cur < b if a < b else (cur >= a or cur < b)
 
 
+# a ping of somebody (<@id>, <@!id>, a role <@&id>) left in the text: its own ping is already taken out
+OTHER_PING = re.compile(r"<@[!&]?[\w:.-]+>|(?<![\w.@])@[A-Za-z0-9_][\w.-]{1,31}\b(?!\.[a-z]{2,})")  # (@name: Nookara; not emails)
+QUIET_DEFAULT = 2 * 3600
+QUIET_MAX = 30 * 86400
+
+
+def pings_someone_else(text):
+    return bool(OTHER_PING.search(str(text or "")))
+
+
+def quiet_until(bot, scope):
+    """quiet mode: until when it only answers when it's talked to in this chat (0 = not quiet)"""
+    try:
+        return float(bot.store.pref(bot.row["id"], scope, "quiet_until") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def is_quiet(bot, scope, now=None):
+    return quiet_until(bot, scope) > (now or time.time())
+
+
+def set_quiet(bot, scope, seconds):
+    """seconds > 0: quiet that long (capped); 0 / None: talk normally again. -> the end time (0 when off)"""
+    if not seconds or seconds <= 0:
+        bot.store.set_pref(bot.row["id"], scope, "quiet_until", None)
+        return 0.0
+    end = time.time() + min(float(seconds), QUIET_MAX)
+    bot.store.set_pref(bot.row["id"], scope, "quiet_until", end)
+    return end
+
+
 def channel_ok(cfg, channel_id):
     """the allow / deny lists ('' allow = every channel)"""
     cid = str(channel_id)
@@ -198,6 +230,12 @@ class Autonomy:
     async def gate(self, turn, mentioned, replied, named, now=None, rng=random.random):
         """-> a Decision to act on, or None to stay quiet. Autonomy off: exactly the old rules."""
         bot = self.bot
+        if not turn.is_dm and not (mentioned or replied or named):
+            # not talking to it: a message that pings someone else is theirs, and in quiet mode only being talked to counts
+            if pings_someone_else(turn.text) or is_quiet(bot, turn.scope, now):
+                if self.enabled():
+                    self.seen(turn, now)
+                return None
         if not self.enabled():
             return Decision("reply") if bot.should_answer(turn.is_dm, mentioned, replied, named) else None
         cfg = self.cfg
@@ -261,6 +299,8 @@ class Autonomy:
         now = now or time.time()
         if not c or not c["turn"] or not cfg["spont_per_day"]:
             return False
+        if is_quiet(self.bot, scope, now):
+            return False  # told to be quiet here
         if now - c["human"] > (DM_RECENT if c["dm"] else ACTIVE_FOR):
             return False  # nobody's around (and in a DM, only soon after they wrote)
         if c["spoke"] >= c["human"]:

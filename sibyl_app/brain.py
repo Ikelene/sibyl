@@ -452,6 +452,17 @@ class Brain:
             parts.append(gifs.prompt(await self.gifs.names(), gif_planned))
         if f.get("ui") and self.ui:
             parts.append(ui.prompt())
+        if not turn.is_dm:
+            end = autonomy.quiet_until(self.bot, turn.scope)
+            tz = autonomy.settings(self.config)["timezone"]
+            parts.append("\n[QUIET]: " + (
+                f"you're in quiet mode in this channel until {wake.say_when(end, tz)}: you only get messages that ping you, "
+                "reply to you or use your name, and you don't talk on your own here. [quiet: off] ends it early, if they ask."
+                if end > time.time() else
+                "when people here ask you to be quiet, shut up, stop talking or only speak when spoken to, write [quiet: how long] "
+                "(like [quiet: 2h], [quiet: tonight], [quiet: 1 day]; just [quiet: on] = 2 hours) plus a very short ok. then you "
+                "only answer when someone pings you, replies to you or says your name. messages pinging someone else aren't for "
+                "you: leave them alone.") + "\n")
         if f.get("schedule", True):
             parts.append(wake.prompt(self.store, self.bot.row["id"], turn, autonomy.settings(self.config)["timezone"]))
         if f.get("voice"):
@@ -683,6 +694,17 @@ class Brain:
                 self.store.add_memory(None, user_scope(turn), value[:500], subject=turn.author_name, ai=self.bot.ai_key)
                 reply.notes.append(f"remembered: {value[:80]}")
                 await steps.done(line, f"remembered: {_short(value)}")
+            elif name == "quiet" and not turn.is_dm:
+                v = str(value or "").strip().lower()
+                if v in ("off", "no", "stop", "end", "0", "false"):
+                    autonomy.set_quiet(self.bot, turn.scope, 0)
+                    await steps.done(await steps.start("quiet mode off", kind="quiet"), "quiet mode off here")
+                else:
+                    secs = quiet_seconds(v, autonomy.settings(self.config)["timezone"])
+                    end = autonomy.set_quiet(self.bot, turn.scope, secs)
+                    when = wake.say_when(end, autonomy.settings(self.config)["timezone"])
+                    reply.notes.append(f"quiet until {when}")
+                    await steps.done(await steps.start("going quiet", kind="quiet"), f"quiet here until {when}")
             elif name == "schedule" and self.feats(turn).get("schedule", True):
                 line = await steps.start(f"scheduling: {_short(wake.split(value)[1] or value)}", kind="schedule")
                 try:
@@ -829,6 +851,21 @@ class Brain:
             said += f"\n[ui: {reply.ui['about']}]"
         self.store.add_history(self.bot.row["id"], turn.scope, "assistant", said.strip(), self.config.get("name") or self.bot.row["name"])
         return reply
+
+
+def quiet_seconds(value, tz="America/Edmonton"):
+    """'2h', 'tonight', '1 day', 'until tomorrow', 'on', '' -> seconds of quiet (2 hours when it can't tell)"""
+    v = re.sub(r"^(?:for|until|till|til)\s+", "", str(value or "").strip().lower())
+    if v in ("", "on", "yes", "true", "now"):
+        return autonomy.QUIET_DEFAULT
+    if v in ("forever", "always", "until told", "until further notice", "indefinitely"):
+        return autonomy.QUIET_MAX
+    for guess in (v, "in " + v):
+        try:
+            return max(60.0, wake.parse_when(guess, tz) - time.time())
+        except ValueError:
+            pass
+    return autonomy.QUIET_DEFAULT
 
 
 def strip_mention(text, bot_id):

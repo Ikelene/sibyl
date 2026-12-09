@@ -233,7 +233,7 @@ class Waker:
             if not c["dm"] and (not autonomy.channel_ok(cfg, t.channel_id) or not bot.allowed_channel(t.channel_id)
                                 or not bot.server_allows(t) or bot.chat_only(t)):
                 continue
-            if not a.cooled_down(scope, now):
+            if not a.cooled_down(scope, now) or autonomy.is_quiet(bot, scope, now):
                 continue
             day = autonomy.local_now(cfg["timezone"], datetime.datetime.fromtimestamp(now, datetime.timezone.utc)).date()
             if a.daily.get((scope, day), 0) >= cfg["spont_per_day"]:
