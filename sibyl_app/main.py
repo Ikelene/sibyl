@@ -89,7 +89,10 @@ def main():
     ap.add_argument("--sites-port", type=int, default=int(os.getenv("SIBYL_SITES_PORT", "8711")),
                     help="port for the sites the AI hosts: plain static files, separate from the web UI (default 8711)")
     ap.add_argument("--data", default=os.getenv("SIBYL_DATA", "data"), help="folder for the database (default ./data)")
+    ap.add_argument("--instance", default=os.getenv("SIBYL_INSTANCE", ""),
+                    help="a short name for this Sibyl when several run on one machine, so their computer-mode sandboxes stay apart")
     args = ap.parse_args()
+    os.environ["SIBYL_INSTANCE"] = args.instance
     try:
         asyncio.run(amain(args))
     except KeyboardInterrupt:

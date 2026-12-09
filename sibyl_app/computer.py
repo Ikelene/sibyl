@@ -14,6 +14,7 @@ import ipaddress
 import json
 import logging
 import mimetypes
+import os
 import posixpath
 import re
 import secrets
@@ -43,6 +44,12 @@ MAX_ATTACH = 8_000_000      # bytes of a file the model can send into the chat
 BLOCKED_RANGES = [ipaddress.ip_network(n) for n in (
     "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16",
     "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8")]
+
+
+def instance():
+    """which Sibyl owns a sandbox, when several share one docker (SIBYL_INSTANCE / --instance; '' = the only one). Each only
+    names, finds and cleans up its own containers."""
+    return re.sub(r"[^a-z0-9-]+", "-", os.environ.get("SIBYL_INSTANCE", "").strip().lower()).strip("-")[:20]
 
 
 def is_blocked_address(addr):
@@ -209,12 +216,13 @@ class Sandbox:
 
     # -- container --
     def name_for(self, scope):
-        return "sibyl-sbx-" + hashlib.sha1(scope.encode()).hexdigest()[:12]
+        tag = instance()
+        return "sibyl-sbx-" + (tag + "-" if tag else "") + hashlib.sha1(scope.encode()).hexdigest()[:12]
 
     def create_args(self, name):
         """the exact `docker run` for a sandbox. Nothing here may loosen: no privileges, no host mounts, a dead-end network."""
         c = self.cfg
-        return ["run", "-d", "--name", name, "--label", f"{LABEL}=1", "--network", NETWORK,
+        return ["run", "-d", "--name", name, "--label", f"{LABEL}={instance() or 1}", "--network", NETWORK,
                 "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--read-only", "--tmpfs", f"{WORK}:rw,exec,nosuid,size={int(self._n('computer.disk_mb', 512))}m,uid=1000,gid=1000,mode=755",
                 "--tmpfs", "/tmp:rw,exec,nosuid,size=128m,uid=1000,gid=1000",
@@ -290,7 +298,7 @@ class Sandbox:
 
     async def cleanup_leftovers(self):
         """containers a crashed Sibyl left behind"""
-        code, out, _ = await self.docker.run("ps", "-aq", "--filter", f"label={LABEL}=1", timeout=20)
+        code, out, _ = await self.docker.run("ps", "-aq", "--filter", f"label={LABEL}={instance() or 1}", timeout=20)
         ids = out.decode().split()
         if code == 0 and ids:
             await self.docker.run("rm", "-f", *ids, timeout=60)
