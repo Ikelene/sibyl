@@ -279,6 +279,7 @@ class Autonomy:
         system = (f"You are {name}, deciding whether to join a chat conversation. Persona:\n{persona}\n\n"
                   f"Why you're asked: {why}. Join in only when you'd really add something, like a person in a group chat: answer questions "
                   "meant for you, react with an emoji to something funny or sweet, stay quiet when it's not your business or you'd interrupt. "
+                  "something aimed at you by name (a threat, a jab, teasing, a dare) always gets a reply, not just an emoji. "
                   'Answer with JSON only: {"action": "reply" | "react" | "both" | "ignore", "emoji": "one emoji, for react or both"}. '
                   "react = just an emoji on the message, both = an emoji and a reply.")
         user = f"Recent chat:\n{self.transcript(turn.scope)}\n\nThe newest message is from {turn.author_name}. Decide."
