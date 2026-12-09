@@ -751,7 +751,7 @@ class Brain:
             actions = [t for t in found if t[0] in tools.COMPUTER] if computing else []
             if (not lookups and not actions) or n == rounds:
                 break
-            await steps.say(tools.strip(raw))  # what it said before looking things up goes out first
+            await steps.say(style.unleak(tools.strip(raw), self.config.get("persona")))  # what it said before looking things up goes out first
             results = []
             if lookups:
                 results.append(await self.run_lookups(turn, lookups[:3], reply, steps))
@@ -766,7 +766,7 @@ class Brain:
             seen = privacy.clean("\n\n".join(results), hide)  # what tools bring back is cleaned before the model reads it
             messages = messages + [{"role": "assistant", "content": raw},
                                    {"role": "user", "content": seen + "\n\n" + tail}]
-        text = tools.strip(raw)
+        text = style.unleak(tools.strip(raw), self.config.get("persona"))  # (never recites its own prompt)
         if third:  # swap the normal words for the third option, and force it when they offered him the usual two
             text = third.ensure(third.swap(text))
         found = tools.find(raw)

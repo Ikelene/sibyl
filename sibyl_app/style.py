@@ -162,3 +162,29 @@ def human(text, st, rng=random):
         good, sent = (re.sub(r"(?<![.])\.$", "", s) for s in (good, sent))
     fix = good if made and rng.random() < float(st.get("fix_typos") or 0) else None
     return sent, fix
+
+
+LEAK_WORDS = 8  # this many words in a row straight out of its persona = it's reciting its prompt
+
+
+def _words(text):
+    return re.findall(r"[a-z0-9']+", str(text or "").lower().replace("\u2019", "'"))
+
+
+def unleak(text, source, n=LEAK_WORDS):
+    """drop the sentences a model copied out of its own prompt (small models paste persona lines into the chat). A sentence
+    goes when n words in a row match the source; short catchphrases the persona gives it are fine."""
+    src = _words(source)
+    if len(src) < n or not text:
+        return text
+    grams = {tuple(src[i:i + n]) for i in range(len(src) - n + 1)}
+    out = []
+    for line in str(text).split("\n"):
+        kept = []
+        for sent in re.split(r"(?<=[.!?])\s+", line):
+            w = _words(sent)
+            if not any(tuple(w[i:i + n]) in grams for i in range(len(w) - n + 1)):
+                kept.append(sent)
+        if kept or not line.strip():
+            out.append(" ".join(kept))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()

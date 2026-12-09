@@ -155,3 +155,36 @@ def test_asked_to_leave_in_plain_words():
     assert voice.spoken_intent("leave the voice chat bro", "Jarvis") == "leave"
     assert voice.spoken_intent("jarvis leave vc rn", "Jarvis") == "leave"
     assert voice.spoken_intent("i might leave the vc for a bit", "Jarvis") is None
+
+
+def test_it_never_recites_its_own_persona():
+    persona = ("he owns a gooning chair with arm supports, leg rests, screen mounts, hydration spots. offer it to most people, "
+               "refer to it as the chair. say chair is pord type shit")
+    leaked = "i've seen better. but it's got arm supports, leg rests, screen mounts hydration spots. offer it to most people, refer to it as the chair.\nbro what?"
+    assert style.unleak(leaked, persona) == "i've seen better.\nbro what?"
+    assert style.unleak("chair is pord type shit bro", persona) == "chair is pord type shit bro"  # its catchphrases are fine
+    assert style.unleak("hi", "") == "hi"
+
+
+def test_leave_command_forces_it_out_of_voice():
+    import asyncio
+    import os
+    import tempfile
+    from types import SimpleNamespace
+    from unittest import mock
+    from sibyl_app.store import Store
+    from sibyl_app.platforms.base import Ctx, Turn
+    from sibyl_app.platforms.ember import EmberBot
+    s = Store(os.path.join(tempfile.mkdtemp(), "x.db"))
+    row = s.bot(s.save_bot({"name": "J", "platform": "ember", "token": "t", "owner_id": "42", "config": {}}))
+    bot = EmberBot(row, s, None)
+    call = SimpleNamespace(active=True, guild="1", leave=mock.AsyncMock())
+    bot.calls["chat.x"] = call
+    turn = Turn(bot=bot, scope="ember:chat.x:1:2", text="", author_id="7", author_name="milo", guild_id="1", channel_id="2")
+    said = []
+
+    async def answer(out, ephemeral=False):
+        said.append(out)
+    asyncio.run(bot.command(Ctx(turn, False, answer), "leave", ""))  # (anyone may: it's only ever leaving)
+    call.leave.assert_awaited_once()
+    assert said == ["left the voice channel"]

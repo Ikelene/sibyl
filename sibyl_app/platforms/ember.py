@@ -135,6 +135,18 @@ class EmberBot(GatewayBot):
             call.on_overheard = self.on_overheard
         return call
 
+    async def force_leave(self, turn):
+        conn = (turn.extra or {}).get("conn")
+        calls = [c for c in self.calls.values() if c.active and (not turn.guild_id or c.guild == str(turn.guild_id))]
+        if not calls and conn is not None and conn.ws is not None and not conn.dm_only:
+            with contextlib.suppress(Exception):  # (a seat Ember still shows after a restart)
+                await conn.ws.send_json({"op": 4, "d": {"channel_id": None}})
+            return "i wasn't in a call, but i made sure i'm out"
+        for c in calls:
+            await c.leave()
+        self.log.info("left voice: /leave from %s", turn.author_name)
+        return "left the voice channel"
+
     async def _leave_soon(self, call):
         """leave once it has finished talking (its goodbye is usually queued right after the tag), 20 s at most"""
         await asyncio.sleep(2)

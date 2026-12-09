@@ -22,6 +22,7 @@ COMMANDS = {
     "reset": "forget this channel's conversation",
     "refresh": "forget this channel's conversation, so new tools and settings count at once",
     "clear-cache": "wipe everything i know about this chat (conversation, what i did, what i saw): a clean slate",
+    "leave": "make me leave the voice channel i'm in, right now",
     "remember": "make the bot remember something about you",
     "forget": "make the bot forget something about you",
     "memories": "what the bot remembers about you",
@@ -319,6 +320,8 @@ class BotBase:
             else:
                 self.store.set_pref(bid, t.scope, "chain", args)
                 await ctx.answer(f"this channel now uses **{args}**")
+        elif name in ("leave", "leavevc", "leave-vc", "disconnect"):
+            await ctx.answer(await self.force_leave(t))
         elif name in ("reset", "refresh", "clear-cache", "clearcache", "clear"):
             if not ctx.can_manage and not t.is_dm:
                 await ctx.answer("only server managers and my owner can reset the conversation", ephemeral=True)
@@ -574,6 +577,10 @@ class BotBase:
         if last is not None:
             t.extra = {k: v for k, v in last.extra.items() if k != "react"}
         return t
+
+    async def force_leave(self, turn):
+        """/leave: out of its voice call now, whatever the model thinks -> what to tell the chat"""
+        return "i'm not in a voice channel"
 
     def read_out(self, turn, text):
         """a message it just typed: also said out loud where that chat is linked to its voice call (Ember)"""
