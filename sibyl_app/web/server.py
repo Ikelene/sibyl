@@ -19,7 +19,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .. import CREATOR, NAME, REPO_URL, plugins, slang
+from .. import CREATOR, NAME, REPO_URL, plugins, slang, voice
 from ..brain import Turn
 from ..manager import PLATFORMS
 from ..providers import KINDS, Provider, mask
@@ -240,7 +240,7 @@ class App:
     async def meta(self, request):
         return web.json_response({"name": NAME, "creator": CREATOR, "repo": REPO_URL, "version": info(), "credits": credits_plain(),
                                   "kinds": KINDS, "platforms": PLATFORMS, "plugins": plugins.available(), "bot_defaults": BOT_DEFAULTS,
-                                  "ai_defaults": AI_DEFAULTS, "slang_default": slang.as_text()})
+                                  "ai_defaults": AI_DEFAULTS, "slang_default": slang.as_text(), "voices": voice.VOICES})
 
     async def overview(self, request):
         bots = [dict(self._bot_out(b), **self.manager.status(b["id"])) for b in self.store.bots()]
@@ -370,6 +370,16 @@ class App:
             raise ValueError(f"these bots are this AI: {', '.join(users)}. point them at another one first")
         self.store.delete_ai(key)
         return web.json_response({"ok": True})
+
+    async def voice_preview(self, request):
+        """the AI's voice with the settings on the page, as a wav to play there"""
+        body = await request.json()
+        text = voice.speakable(str(body.get("text") or "")[:300]) or "hello, this is how i sound in a voice channel"
+        try:
+            wav = await voice.synthesize(text, body.get("voice") or {}, fmt=("wav", "pipe:1"))
+        except Exception as e:  # noqa: BLE001
+            return web.json_response({"error": f"couldn't make the preview: {e}"}, status=502)
+        return web.Response(body=wav, content_type="audio/wav")
 
     async def playground(self, request):
         """talk to the AI from the web UI: no bot has to be running (own conversation, owner rights)"""
@@ -617,6 +627,7 @@ async def serve(store, manager, router, updates, host, port):
     r.add_route("*", "/api/bots/{id}/conversation", a.conversation)
     r.add_route("*", "/api/ai", a.ai)
     r.add_post("/api/ai/playground", a.playground)
+    r.add_post("/api/voice/preview", a.voice_preview)
     r.add_route("*", "/api/ais", a.ais)
     r.add_delete("/api/ais/{key}", a.delete_ai)
     r.add_get("/api/providers", a.providers)

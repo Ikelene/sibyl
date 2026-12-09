@@ -126,7 +126,8 @@ class EmberBot(GatewayBot):
                     raise RuntimeError("not connected")
                 await conn.ws.send_json({"op": op, "d": d})
             call = self.calls[conn.label] = voice.Call(conn.label, send_op, self.store.settings,
-                                                       lambda: self.ai.get("name") or self.row["name"], self.on_spoken)
+                                                       lambda: self.ai.get("name") or self.row["name"], self.on_spoken,
+                                                       voice=lambda: self.ai.get("voice") or {})
         return call
 
     def on_dispatch(self, conn, name, d):

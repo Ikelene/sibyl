@@ -5,8 +5,8 @@ child process per call, started on join and stopped on leave. It has no gateway 
 commands to a bot's NEWEST connection, so its op 4 / op 40 frames go out through the bot's connection (send_op) and the
 VOICE_SERVER_UPDATE / RTC dispatches come back the same way (on_dispatch).
 
-It speaks with Read Aloud's Polly voice (Settings: voice.tts_voice), through the phone Jarvis's filter when voice.phone_filter
-is on. With voice.transcribe_url set it also listens: speech is cut per person in helper.js, sent to a faster-whisper server
+It speaks with Amazon Polly through Read Aloud, like the PBX Jarvis: each AI picks its voice, pitch, speed and boost (AI page,
+Voice; the defaults are the phone Jarvis). With voice.transcribe_url set it also listens: speech is cut per person in helper.js, sent to a faster-whisper server
 in memory only, and anything not meant for the AI (its name, or the person it's talking with going on) is dropped right there,
 never stored or logged."""
 import asyncio
@@ -121,6 +121,38 @@ def error_text(e):
 
 
 # ── speech ──
+LANGS = {"australian english": "en-AU", "british english": "en-GB", "us english": "en-US", "indian english": "en-IN",
+         "new zealand english": "en-NZ", "south african english": "en-ZA", "welsh english": "en-GB-WLS", "irish english": "en-IE"}
+VOICES = [f"Amazon {lang} ({name})" for lang, names in (
+    ("Australian English", ("Russell", "Nicole", "Olivia")),
+    ("British English", ("Brian", "Amy", "Emma", "Arthur")),
+    ("US English", ("Matthew", "Joanna", "Joey", "Justin", "Kendra", "Kimberly", "Salli", "Ivy", "Kevin", "Ruth", "Stephen", "Gregory", "Danielle")),
+    ("Indian English", ("Raveena", "Aditi", "Kajal")),
+    ("New Zealand English", ("Aria",)),
+    ("South African English", ("Ayanda",)),
+    ("Irish English", ("Niamh",)),
+    ("Welsh English", ("Geraint",)),
+) for name in names]
+
+
+def lang_of(voice_id):
+    v = str(voice_id).lower()
+    return next((code for name, code in LANGS.items() if name in v), "en-US")
+
+
+def voice_cfg(cfg):
+    """an AI's voice settings, with sane limits"""
+    c = dict(cfg or {})
+
+    def num(key, default, lo, hi):
+        try:
+            return min(max(float(c.get(key, default)), lo), hi)
+        except (TypeError, ValueError):
+            return default
+    return {"name": str(c.get("name") or "Amazon Australian English (Russell)"), "pitch": num("pitch", 1.05, 0.5, 2.0),
+            "speed": num("speed", 1.25, 0.5, 2.5), "boost": num("boost", 3.0, 1.0, 6.0)}
+
+
 def ssml(text):
     safe = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     return f'<prosody volume="x-loud" rate="medium" pitch="medium">{safe}</prosody>'
@@ -128,7 +160,7 @@ def ssml(text):
 
 async def _readaloud(text, voice_id):
     import aiohttp
-    body = [{"voiceId": voice_id, "ssml": f'<speak version="1.0" xml:lang="en-AU">{ssml(text)}</speak>'}]
+    body = [{"voiceId": voice_id, "ssml": f'<speak version="1.0" xml:lang="{lang_of(voice_id)}">{ssml(text)}</speak>'}]
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as s:
         async with s.post(READALOUD + "/createParts", json=body) as r:
             r.raise_for_status()
@@ -148,17 +180,31 @@ def mp3_rate(audio):
     return 22050
 
 
-def phone_filter(rate):
-    """the phone Jarvis's sound (tts_to_ulaw in jarvis_agi.py): pitch up 1.05, 1.25x speed, volume x3 (it clips, that's part of
-    how he sounds), then turned down because full scale in a call is much louder than everyone else"""
-    return (f"asetrate={int(rate * 1.05)},aresample={rate},atempo={round(1.25 / 1.05, 4)},volume=3.0,"
-            "aformat=sample_fmts=s16,volume=0.5")
+def _atempo(x):
+    """atempo takes 0.5-2 per step: chain them for anything outside that"""
+    steps = []
+    while x > 2.0:
+        steps.append(2.0)
+        x /= 2.0
+    while x < 0.5:
+        steps.append(0.5)
+        x /= 0.5
+    return ",".join(f"atempo={round(s, 4)}" for s in steps + [x])
 
 
-async def to_pcm(audio, filtered=True):
-    """mp3 -> s16le 48 kHz mono"""
-    args = ["ffmpeg", "-v", "error", "-i", "pipe:0"] + (["-filter:a", phone_filter(mp3_rate(audio))] if filtered else []) + \
-        ["-f", "s16le", "-ar", "48000", "-ac", "1", "pipe:1"]
+def phone_filter(rate, pitch=1.05, speed=1.25, boost=3.0):
+    """the phone Jarvis's sound (tts_to_ulaw in jarvis_agi.py) with its numbers as settings: pitch (asetrate, which also
+    speeds it up, so atempo takes that back out), speed, and boost: driven that hard it clips (part of how he sounds),
+    then turned back down so it isn't louder than everyone else in the call (x3 then x0.5, like the phones)"""
+    return (f"asetrate={int(rate * pitch)},aresample={rate},{_atempo(speed / pitch)},volume={boost},"
+            f"aformat=sample_fmts=s16,volume={round(min(1.0, 1.5 / boost), 4)}")
+
+
+async def to_pcm(audio, cfg=None, fmt=("s16le", "pipe:1")):
+    """mp3 -> s16le 48 kHz mono (fmt: what ffmpeg writes, like ("wav", "pipe:1") for a preview)"""
+    c = voice_cfg(cfg)
+    args = ["ffmpeg", "-v", "error", "-i", "pipe:0", "-filter:a", phone_filter(mp3_rate(audio), c["pitch"], c["speed"], c["boost"]),
+            "-f", fmt[0], "-ar", "48000", "-ac", "1", fmt[1]]
     p = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     pcm, err = await p.communicate(audio)
     if p.returncode or not pcm:
@@ -166,9 +212,10 @@ async def to_pcm(audio, filtered=True):
     return pcm
 
 
-async def synthesize(text, settings):
-    voice_id = str(settings.get("voice.tts_voice") or "Amazon Australian English (Russell)")
-    return await to_pcm(await _readaloud(text, voice_id), bool(settings.get("voice.phone_filter", True)))
+async def synthesize(text, cfg, fmt=("s16le", "pipe:1")):
+    """text -> audio in the AI's voice (cfg: its `voice` settings)"""
+    c = voice_cfg(cfg)
+    return await to_pcm(await _readaloud(text, c["name"]), c, fmt)
 
 
 async def transcribe(pcm16, url):
@@ -266,8 +313,9 @@ class VoiceStates:
 class Call:
     """the AI's voice on one Ember connection. Ember gives a bot connection one call at a time."""
 
-    def __init__(self, label, send_op, settings, name, on_spoken=None):
+    def __init__(self, label, send_op, settings, name, on_spoken=None, voice=dict):
         self.label, self.send_op, self.settings, self.name = label, send_op, settings, name  # settings(): fresh dict
+        self.voice = voice  # voice(): the AI's voice settings, read fresh each time it speaks
         self.on_spoken = on_spoken  # on_spoken(call, user, name, text): someone talked to it
         self.listening = False
         self.heard = None
@@ -384,7 +432,7 @@ class Call:
         while True:
             text = await queue.get()
             try:
-                pcm = await synthesize(text, self.settings())
+                pcm = await synthesize(text, self.voice())
                 self._put({"t": "say", "id": 0, "pcm": base64.b64encode(pcm).decode()})
                 await self.proc.stdin.drain()
                 self.said = text

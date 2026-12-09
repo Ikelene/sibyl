@@ -404,8 +404,32 @@ async function pageAI(tab) {
       ${field("Its slang words", "style.slang_words", c.style.slang_words || META.slang_default, { type: "textarea", rows: 8, hint: "This AI's own list, one per line: <span class=\"mono\">word = what it means | how it could say it</span>. Clear it all to go back to the built-in list." })}
     </div></fieldset>
 
+    <fieldset><legend>${icon("mic")}Voice (Ember voice channels)</legend><div class="stack">
+      <div class="grid g2">
+        ${field("Voice", "voice.name", (c.voice || {}).name, { type: "select", options: [...new Set([(c.voice || {}).name, ...(META.voices || [])].filter(Boolean))].map((v) => [v, v.replace(/^Amazon /, "")]), hint: "Amazon Polly through Read Aloud, the same as the PBX Jarvis." })}
+        ${field("Pitch", "voice.pitch", (c.voice || {}).pitch ?? 1.05, { type: "number", step: "0.01", min: 0.5, max: 2, hint: "1 = the voice as it is. The phone Jarvis is 1.05." })}
+        ${field("Speed", "voice.speed", (c.voice || {}).speed ?? 1.25, { type: "number", step: "0.05", min: 0.5, max: 2.5, hint: "1 = normal. The phone Jarvis is 1.25." })}
+        ${field("Boost", "voice.boost", (c.voice || {}).boost ?? 3, { type: "number", step: "0.1", min: 1, max: 6, hint: "How hard it's driven: 1 = clean, 3 = the phone Jarvis's slightly clipped sound. Loudness stays about the same." })}
+      </div>
+      <div class="row"><input id="vtext" placeholder="something to say (empty: a test line)" style="flex:1">
+        <button type="button" id="vprev">${icon("play")}Preview</button></div>
+    </div></fieldset>
+
     <div class="row end"><button class="primary" type="submit">${icon("check")}Save</button></div>
   </form>`;
+  $("#vprev").onclick = async () => {
+    const b = $("#vprev");
+    b.disabled = true;
+    try {
+      const r = await fetch("/api/voice/preview", { method: "POST", credentials: "same-origin", headers: { "X-Sibyl": "1", "Content-Type": "application/json" },
+        body: JSON.stringify({ text: $("#vtext").value, voice: (collect($("#af")).voice || {}) }) });
+      if (!r.ok) throw new Error(((await r.json().catch(() => null)) || {}).error || `HTTP ${r.status}`);
+      const url = URL.createObjectURL(await r.blob());
+      const audio = new Audio(url);
+      audio.onended = () => URL.revokeObjectURL(url);
+      await audio.play();
+    } catch (e) { fail(e); } finally { b.disabled = false; }
+  };
   $("#af").onsubmit = async (ev) => {
     ev.preventDefault();
     const f = collect(ev.target);
@@ -872,8 +896,6 @@ async function pageSettings() {
       ${field("Branch", "updates.branch", s["updates.branch"])}
     </div></fieldset>
     <fieldset><legend>${icon("mic")}Voice (Ember)</legend><div class="grid g2">
-      ${field("Voice", "voice.tts_voice", s["voice.tts_voice"], { hint: "A Read Aloud (Amazon Polly) voice name, like Amazon Australian English (Russell)." })}
-      <div>${toggle("Phone filter", "voice.phone_filter", s["voice.phone_filter"], "Pitched up, faster and louder, like the Jarvis on the phones.")}</div>
       ${field("Speech-to-text server", "voice.transcribe_url", s["voice.transcribe_url"], { placeholder: "http://192.168.1.x:8000", hint: "A faster-whisper server with POST /transcribe. Empty: it only talks in voice, never listens. Speech stays in memory, only what's said to it (its name) is kept." })}
       ${field("Leaves after alone (s)", "voice.alone_seconds", s["voice.alone_seconds"], { type: "number", min: 10 })}
       ${field("Node binary", "voice.node", s["voice.node"], { placeholder: "/opt/node/bin/node", hint: "Empty: /opt/node/bin/node, else node on the PATH." })}

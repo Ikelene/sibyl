@@ -101,8 +101,6 @@ DEFAULT_SETTINGS = {
     "logs.keep_days": 14,
     "history.keep_days": 30,
     "voice.node": "",               # Ember voice: the node binary for voice/helper.js ('' = /opt/node/bin/node or node on PATH)
-    "voice.tts_voice": "Amazon Australian English (Russell)",  # Read Aloud's Polly voice it speaks with
-    "voice.phone_filter": True,     # pitch/speed/loudness of the phone Jarvis
     "voice.transcribe_url": "",     # speech-to-text: a faster-whisper server with POST /transcribe ('' = it only talks, never listens)
     "voice.alone_seconds": 60,      # leaves a voice channel after this long with nobody in it
 }
@@ -181,6 +179,14 @@ AI_DEFAULTS = {
         "voice": False,          # Ember: sees who's in voice channels, can join ([voice: join name]) and talks/listens there
     },
     "plugins": "",            # comma-separated plugin names from plugins/
+    # how it sounds in Ember voice channels: Amazon Polly through Read Aloud, like the PBX Jarvis. The defaults ARE the phone
+    # Jarvis (pitch 1.05, 1.25x speed, driven x3 so it clips a little)
+    "voice": {
+        "name": "Amazon Australian English (Russell)",
+        "pitch": 1.05,   # 0.5-2: 1 = the voice as it is
+        "speed": 1.25,   # 0.5-2.5: 1 = normal speed
+        "boost": 3.0,    # 1-6: how hard it's driven (above 1 it clips, the phone sound); loudness stays about the same
+    },
 }
 
 # a bot is only the integration: how the AI plugs into one chat service account

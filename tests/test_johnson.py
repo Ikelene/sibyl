@@ -80,3 +80,40 @@ def test_slang_moved_from_features_to_the_ais_style():
     assert "slang" not in ai["features"]
     s.save_ai(ai)
     assert "slang" not in s.get("ai")["features"] and s.get("ai")["style"]["slang"] is True
+
+
+def test_voice_is_each_ais_own_and_defaults_to_the_phone_jarvis():
+    from sibyl_app import voice
+    assert voice.phone_filter(22050) == ("asetrate=23152,aresample=22050,atempo=1.1905,volume=3.0,"
+                                         "aformat=sample_fmts=s16,volume=0.5")  # what the PBX Jarvis uses
+    assert voice.phone_filter(24000, pitch=1.0, speed=1.0, boost=1.0).endswith("atempo=1.0,volume=1.0,aformat=sample_fmts=s16,volume=1.0")
+    assert "atempo=2.0,atempo=1.1" in voice.phone_filter(24000, pitch=0.5, speed=1.1)  # atempo chained past 2
+    assert voice.voice_cfg({"pitch": 9, "speed": "x"}) == {"name": "Amazon Australian English (Russell)", "pitch": 2.0, "speed": 1.25, "boost": 3.0}
+    assert voice.lang_of("Amazon British English (Brian)") == "en-GB" and voice.lang_of("Amazon US English (Matthew)") == "en-US"
+    assert "Amazon Australian English (Russell)" in voice.VOICES
+
+
+def test_clear_cache_wipes_one_chat():
+    import asyncio
+    import os
+    import tempfile
+    from sibyl_app.store import Store
+    from sibyl_app.platforms.base import BotBase, Ctx, Turn
+    s = Store(os.path.join(tempfile.mkdtemp(), "x.db"))
+    row = s.bot(s.save_bot({"name": "J", "platform": "discord", "token": "t", "owner_id": "42", "config": {}}))
+    bot = BotBase(row, s, None)
+    turn = Turn(bot=bot, scope="discord:1:2", text="", author_id="42", author_name="nat", guild_id="1", channel_id="2")
+    s.add_history(row["id"], "discord:1:2", "assistant", "i can't do that, i don't have that tool")
+    s.add_history(row["id"], "discord:1:3", "user", "other chat")
+    s.add_action(row["id"], "discord:1:2", "searched the web")
+    bot.autonomy.chat("discord:1:2")
+    bot.last_sent["discord:1:2"] = 5
+    said = []
+
+    async def answer(out, ephemeral=False):
+        said.append(out)
+    asyncio.run(bot.command(Ctx(turn, True, answer), "clear-cache", ""))
+    assert "clean slate" in said[0]
+    assert s.history(row["id"], "discord:1:2", 50) == [] and s.actions(row["id"], "discord:1:2") == []
+    assert "discord:1:2" not in bot.autonomy.chats and "discord:1:2" not in bot.last_sent
+    assert len(s.history(row["id"], "discord:1:3", 50)) == 1  # other chats keep theirs

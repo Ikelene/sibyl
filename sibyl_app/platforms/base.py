@@ -21,6 +21,7 @@ COMMANDS = {
     "model": "see or switch the AI model chain for this channel",
     "reset": "forget this channel's conversation",
     "refresh": "forget this channel's conversation, so new tools and settings count at once",
+    "clear-cache": "wipe everything i know about this chat (conversation, what i did, what i saw): a clean slate",
     "remember": "make the bot remember something about you",
     "forget": "make the bot forget something about you",
     "memories": "what the bot remembers about you",
@@ -318,12 +319,13 @@ class BotBase:
             else:
                 self.store.set_pref(bid, t.scope, "chain", args)
                 await ctx.answer(f"this channel now uses **{args}**")
-        elif name in ("reset", "refresh"):
+        elif name in ("reset", "refresh", "clear-cache", "clearcache", "clear"):
             if not ctx.can_manage and not t.is_dm:
                 await ctx.answer("only server managers and my owner can reset the conversation", ephemeral=True)
             else:
-                self.store.clear_history(bid, t.scope)
-                await ctx.answer("conversation forgotten. fresh start")
+                self.forget_chat(t.scope)
+                await ctx.answer("all cleared: this chat's conversation, what i did here and what i'd seen. clean slate"
+                                 if name.startswith("clear") else "conversation forgotten. fresh start")
         elif name == "remember":
             if not args:
                 await ctx.answer("remember what?", ephemeral=True)
@@ -552,6 +554,16 @@ class BotBase:
 
     async def dm_owner(self, text):
         raise NotImplementedError
+
+    def forget_chat(self, scope):
+        """a clean slate for one chat: its saved conversation and actions, and what this process holds about it (the recent
+        messages autonomy and free will read, its last message for [edit], the loop guard's counts). Memories about people
+        (/forget) and waiting scheduled tasks stay."""
+        self.store.clear_history(self.row["id"], scope)
+        self.autonomy.chats.pop(scope, None)
+        self.last_sent.pop(scope, None)
+        for k in [k for k in self.recent if k[0] == scope]:
+            del self.recent[k]
 
     def wake_turn(self, scope, author_id, author_name, **kw):
         """a Turn for a chat it isn't answering a message in (a scheduled task waking it up), or None when that chat can't be
