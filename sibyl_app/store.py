@@ -138,6 +138,7 @@ AI_DEFAULTS = {
         "drop_apostrophes": 0.0,  # 0-1: how often "don't" becomes "dont" in a message
         "typo_rate": 0.0,         # 0-1 per word, at most one typo per message
         "fix_typos": 0.0,         # 0-1: how often it notices a typo and edits the message to fix it
+        "emojis": True,           # off: no emojis or kaomoji in its messages (taken out if the model writes them anyway)
     },
     "features": {
         "memories": True,
@@ -159,6 +160,7 @@ AI_DEFAULTS = {
         "third_options": False,  # Jarvis's "secret third options": his replies swap hot/cold -> pord, accept/decline -> sicnorp, etc.
         "slang": False,          # shown a few gen z slang words each reply (or the ones the person used) to work in
         "slang_chance": 0.6,
+        "slang_words": "",       # this AI's own word list (`word = meaning | example` per line); '' = the built-in one
         "edits": False,          # may change its last message with [edit: new text], like a person fixing what they sent
     },
     "plugins": "",            # comma-separated plugin names from plugins/

@@ -389,6 +389,7 @@ async function pageAI(tab) {
         ${field("Messages per reply, at most", "style.max_messages", c.style.max_messages, { type: "number", min: 1, max: 10 })}
         ${field("Words per message, at most", "style.max_words", c.style.max_words, { type: "number", min: 0, max: 200, hint: "0 = no cap. Jarvis uses 9." })}
         <div>${toggle("lowercase", "style.lowercase", c.style.lowercase)}</div>
+        <div>${toggle("Emojis", "style.emojis", c.style.emojis !== false, "Off: no emojis or kaomoji in its messages, even if the model writes some. Reactions are separate (Features).")}</div>
         ${field("Typing pause, shortest (s)", "style.typing_min", c.style.typing_min, { type: "number", step: "0.1", min: 0 })}
         ${field("Typing pause, longest (s)", "style.typing_max", c.style.typing_max, { type: "number", step: "0.1", min: 0 })}
         <div>${toggle("No full stop at the end", "style.no_end_period", c.style.no_end_period)}</div>
@@ -473,8 +474,9 @@ async function pageFeatures() {
     ${card("pencil", "Edits its messages", `
       ${toggle("On", "features.edits", f.edits, "It can change the last message it sent in a chat, like a person fixing what they wrote. Typo fixing is under the AI's chat style.")}`)}
     ${card("chat", "Slang", `
-      ${toggle("On", "features.slang", f.slang, "Each reply it's shown a few gen z words (or the ones the person used) to work in.")}
-      ${field("Chance", "features.slang_chance", f.slang_chance ?? 0.6, { type: "number", step: "0.05", min: 0, max: 1, hint: "How often it's told to use one when nobody said any." })}`)}
+      ${toggle("On", "features.slang", f.slang, "Each reply it's shown a few words from its list (or the ones the person used) to work in.")}
+      ${field("Chance", "features.slang_chance", f.slang_chance ?? 0.6, { type: "number", step: "0.05", min: 0, max: 1, hint: "How often it's told to use one when nobody said any." })}
+      ${field("Its words", "features.slang_words", f.slang_words || META.slang_default, { type: "textarea", rows: 8, hint: "This AI's own list, one per line: <span class=\"mono\">word = what it means | how it could say it</span>. Clear it all to go back to the built-in list." })}`)}
     ${card("heart", "Reactions", `
       ${toggle("On", "features.reactions", f.reactions, "It may put an emoji on a message, instead of or on top of a reply. Needs the Add Reactions permission.")}`)}
     ${card("eye", "Pictures", `

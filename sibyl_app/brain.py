@@ -443,7 +443,7 @@ class Brain:
             parts.append("\n[EDIT]: like anyone in a chat, you can change the last message you sent here: [edit: the whole new text] "
                          "on its own line. use it to fix a mistake or add something you forgot to your last message, not for a new answer.\n")
         if f.get("slang"):
-            parts.append(slang.prompt(turn.text, float(f.get("slang_chance", 0.6))))
+            parts.append(slang.prompt(turn.text, float(f.get("slang_chance", 0.6)), slang.parse(f.get("slang_words"))))
         if f.get("computer"):
             parts.append(computer_prompt(self.store.settings(), f))
         if f.get("gifs") and self.gifs.available():
@@ -774,6 +774,8 @@ class Brain:
             reply.messages = []  # all said already; the UI and GIF still go out from deliver
         else:
             reply.messages = style.messages(text, self.config["style"]) + notes
+            if self.config["style"].get("emojis") is False:  # (history too, so it never copies one from itself)
+                reply.messages = [m for m in (style.no_emojis(m) for m in reply.messages) if m]
         if not skip and not reply.messages and not reply.gif and not reply.ui and not steps.spoken and not reply.reactions \
                 and not reply.files and not reply.edit:
             reply.messages = ["..."]

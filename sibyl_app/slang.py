@@ -36,14 +36,34 @@ _ALSO = {"67": r"6\s*-?\s*7|six\s*-?\s*seven", "huss huss huss": r"huss(?:ing|er
 _FIND = {w: re.compile(rf"(?<!\w)(?:{_ALSO.get(w, re.escape(w))})(?!\w)", re.I) for w in SLANG}
 
 
-def used_in(text):
-    return [w for w in SLANG if _FIND[w].search(text)]
+def as_text(words=None):
+    """a word list the way the AI page edits it: one per line, `word = what it means | how you could say it`"""
+    return "\n".join(f"{w} = {m} | {e}" for w, (m, e) in (words or SLANG).items())
 
 
-def prompt(text="", chance=0.6):
-    """the [SLANG] part of the instructions for one reply to this message"""
-    heard = used_in(str(text or ""))[:SHOWN]
-    show = heard or random.sample(list(SLANG), SHOWN)  # (with others next to it, "verity" got answered with one of those)
+def parse(text):
+    """the AI page's list -> {word: (meaning, example)}. Empty: the built-in list."""
+    out = {}
+    for line in str(text or "").splitlines():
+        word, _, rest = line.partition("=")
+        meaning, _, example = rest.partition("|")
+        word = word.strip().lower()
+        if word and meaning.strip():
+            out[word] = (meaning.strip(), example.strip() or word)
+    return out or SLANG
+
+
+def used_in(text, words=None):
+    def finder(w):  # the built-in words know their other spellings; a new word is matched as written
+        return _FIND.get(w) or re.compile(rf"(?<!\w){re.escape(w)}(?!\w)", re.I)
+    return [w for w in (words or SLANG) if finder(w).search(text)]
+
+
+def prompt(text="", chance=0.6, words=None):
+    """the [SLANG] part of the instructions for one reply to this message. `words`: the AI's own list ({} / None = built-in)"""
+    SLANG_ = words or SLANG
+    heard = used_in(str(text or ""), SLANG_)[:SHOWN]
+    show = heard or random.sample(list(SLANG_), min(SHOWN, len(SLANG_)))  # (with others next to it, "verity" got answered with one of those)
     if heard:
         do = f"they just said {' and '.join(heard)}: you get it. answer with the same bit, using their word or its catchphrase."
     elif random.random() < chance:
@@ -51,4 +71,4 @@ def prompt(text="", chance=0.6):
     else:
         do = "no need to use any of these in this reply."
     return ("\n[SLANG]: you're fluent in gen z slang and use it naturally, never explaining it. "
-            + "; ".join(f"{w} = {SLANG[w][0]} (like '{SLANG[w][1]}')" for w in show) + f". {do}\n")
+            + "; ".join(f"{w} = {SLANG_[w][0]} (like '{SLANG_[w][1]}')" for w in show) + f". {do}\n")

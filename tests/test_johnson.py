@@ -55,6 +55,14 @@ def test_edit_tag_and_slang():
     assert "cooked" in slang.prompt("bro you are so cooked")
 
 
+def test_no_emojis_and_own_slang():
+    assert style.no_emojis("lol nice 😂 :3 see https://x.com/a:3 <:kek:123> :fire:") == "lol nice see https://x.com/a:3"
+    assert style.no_emojis("👍") == ""
+    words = slang.parse("skibidi = nonsense | thats so skibidi" + chr(10) + "bad line")
+    assert list(words) == ["skibidi"] and "skibidi" in slang.prompt("so skibidi rn", 1, words)
+    assert slang.parse("") is slang.SLANG and slang.parse(slang.as_text()) == slang.SLANG
+
+
 if __name__ == "__main__":
     import unittest
     suite = unittest.TestSuite(unittest.FunctionTestCase(f) for n, f in sorted(globals().items()) if n.startswith("test_"))

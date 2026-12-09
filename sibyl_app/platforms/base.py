@@ -446,6 +446,10 @@ class BotBase:
     async def send_human(self, turn, text):
         """send one message the way a person would: the AI's habits (no full stop, dont, a typo it may notice and fix)"""
         st = self.ai["style"]
+        if st.get("emojis") is False:
+            text = style.no_emojis(text)
+            if not text:
+                return None
         sent, fix = style.human(text, st) if st.get("enabled") else (text, None)
         handle = await self.send_text(turn, sent)
         if handle is not None:

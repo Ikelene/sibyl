@@ -19,7 +19,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .. import CREATOR, NAME, REPO_URL, plugins
+from .. import CREATOR, NAME, REPO_URL, plugins, slang
 from ..brain import Turn
 from ..manager import PLATFORMS
 from ..providers import KINDS, Provider, mask
@@ -240,7 +240,7 @@ class App:
     async def meta(self, request):
         return web.json_response({"name": NAME, "creator": CREATOR, "repo": REPO_URL, "version": info(), "credits": credits_plain(),
                                   "kinds": KINDS, "platforms": PLATFORMS, "plugins": plugins.available(), "bot_defaults": BOT_DEFAULTS,
-                                  "ai_defaults": AI_DEFAULTS})
+                                  "ai_defaults": AI_DEFAULTS, "slang_default": slang.as_text()})
 
     async def overview(self, request):
         bots = [dict(self._bot_out(b), **self.manager.status(b["id"])) for b in self.store.bots()]

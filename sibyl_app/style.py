@@ -24,6 +24,8 @@ def prompt(style):
         lines.append(f"one line is at most {words} words.")
     if style.get("lowercase"):
         lines.append("write in lowercase, barely any punctuation.")
+    if style.get("emojis") is False:
+        lines.append("never use emojis, emoticons or kaomoji.")
     lines.append("no *asterisk actions*, no headings. when someone needs real detail (code, steps, a list) you may send one longer message.")
     return "\n" + " ".join(lines) + "\n"
 
@@ -114,6 +116,19 @@ def _typo(word, rng):
         return word[:i] + word[i] + word[i:]                     # a doubled one
     near = _KEYS.get(word[i].lower())
     return word[:i] + rng.choice(near) + word[i + 1:] if near else word
+
+
+_EMOJI = re.compile(r"<a?:\w{1,32}:\w+>|:[a-z0-9_+-]{2,32}:|"
+                    r"[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u2300-\u23FF\u3030\u303D\u3297\u3299\uFE0F\u200D\U0001F3FB-\U0001F3FF]+")
+_KAOMOJI = re.compile(r"(?<![\w:/])(?:>w<|>\.<|\^\^|\^_\^|owo|uwu|:3|:D|xD|:\)|:\(|:P|:p|;\)|<3|:-\)|:-\(|;-\)|\([^\s()]{1,12}[â€¢Â´`Ï‰â–½Â°ï¸¿á´—][^\s()]{0,12}\))(?!\w)", re.I)
+
+
+def no_emojis(text):
+    """emojis, :shortcodes:, custom emojis and kaomoji out (links are left alone)"""
+    out = []
+    for i, piece in enumerate(re.split(r"(https?://\S+)", str(text or ""))):
+        out.append(piece if i % 2 else _KAOMOJI.sub("", _EMOJI.sub("", piece)))
+    return re.sub(r"[ \t]{2,}", " ", re.sub(r"[ \t]+([,.!?])", r"\1", "".join(out))).strip()
 
 
 def human(text, st, rng=random):
