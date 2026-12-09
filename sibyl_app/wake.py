@@ -138,7 +138,8 @@ def prompt(store, bot_id, turn, tz_name):
             "means: in 20 min, in 3 hours, tomorrow 9am, friday 18:00, at 5pm, 2026-12-24 10:00 (time zone "
             f"{tz_name}; now it's {say_when(now, tz_name)}). at that time you're woken up in this chat with a message starting "
             "\"Scheduled task:\" and you do it then. use it when someone asks you to remind them or to get back to something, or when "
-            "you said you'd do something later. [unschedule: #id] cancels one. waiting in this chat:\n" + rows + "\n")
+            "you said you'd do something later. the tag is invisible, so also write your normal reply (like \"got it, i'll remind "
+            "you at 9\"). [unschedule: #id] cancels one. waiting in this chat:\n" + rows + "\n")
 
 
 class Waker:
