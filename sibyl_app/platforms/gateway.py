@@ -13,7 +13,7 @@ from urllib.parse import quote, urlsplit
 
 import aiohttp
 
-from .. import emojis, plugins
+from .. import emojis, files, plugins
 from ..brain import strip_mention
 from .base import BotBase, Ctx, NullTyping, turn_for
 
@@ -323,17 +323,23 @@ class GatewayBot(BotBase):
         if not decision:
             return
         t.owner_space = await self._owner_space(conn, t, author)
-        if self.ai["features"].get("images"):
-            for a in (d.get("attachments") or [])[:3]:
-                ctype = (a.get("content_type") or "").split(";")[0]
-                if ctype.startswith("image/") and int(a.get("size") or 0) <= MAX_IMAGE and a.get("url"):
-                    try:
-                        async with conn.session.get(a["url"]) as r:
-                            if r.status == 200:
-                                t.images.append((ctype, base64.b64encode(await r.content.read(MAX_IMAGE)).decode()))
-                    except Exception as e:  # noqa: BLE001
-                        self.log.warning("couldn't read a picture: %s", e)
+        await files.read(t, self.attachments_of(conn, d), images=self.ai["features"].get("images"))
         await self.answer_turn(t, decision=decision)
+
+    @staticmethod
+    def attachments_of(conn, d):
+        """a message's files, and those of the message it replies to"""
+        def wrap(a, replied=False):
+            async def fetch(limit, url=a.get("url")):
+                async with conn.session.get(url) as r:
+                    if r.status != 200:
+                        raise RuntimeError(f"HTTP {r.status}")
+                    return await r.content.read(limit)
+            return files.Attachment(a.get("filename") or a.get("name") or "file", a.get("content_type") or "", int(a.get("size") or 0),
+                                    fetch, replied)
+        out = [wrap(a) for a in d.get("attachments") or [] if a.get("url")]
+        out += [wrap(a, True) for a in (d.get("referenced_message") or {}).get("attachments") or [] if a.get("url")]
+        return out
 
     async def on_interaction(self, conn, i):
         pass

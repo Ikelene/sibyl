@@ -2,3 +2,4 @@ discord.py>=2.4,<3
 aiohttp>=3.10,<4
 python-dotenv>=1,<2
 cryptography>=42
+pypdf>=4,<7

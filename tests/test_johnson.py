@@ -188,3 +188,64 @@ def test_leave_command_forces_it_out_of_voice():
     asyncio.run(bot.command(Ctx(turn, False, answer), "leave", ""))  # (anyone may: it's only ever leaving)
     call.leave.assert_awaited_once()
     assert said == ["left the voice channel"]
+
+
+def _tiny_pdf(text):
+    """a one-page PDF with `text` on it, built by hand"""
+    stream = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+            b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, offs = b"%PDF-1.4\n", []
+    for i, o in enumerate(objs, 1):
+        offs.append(len(out))
+        out += f"{i} 0 obj\n".encode() + o + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode()
+    out += b"".join(f"{o:010d} 00000 n \n".encode() for o in offs)
+    out += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+    return out
+
+
+def test_it_reads_text_code_and_pdf_attachments():
+    import asyncio
+    from types import SimpleNamespace
+    from sibyl_app import files
+
+    def att(name, mime, data, replied=False):
+        async def fetch(limit, data=data):
+            return data[:limit]
+        return files.Attachment(name, mime, len(data), fetch, replied)
+    turn = SimpleNamespace(images=[], extra={})
+    items = [att("main.py", "", b"print('hi')\n"), att("notes.pdf", "application/pdf", _tiny_pdf("the secret word is pord")),
+             att("song.mp3", "audio/mpeg", b"ID3" + b"\x00" * 50), att("cat.png", "image/png", b"\x89PNG\r\n\x1a\n" + b"0" * 20),
+             att("big.log", "text/plain", b"x" * 20, replied=True)]
+    asyncio.run(files.read(turn, items, images=True))
+    out = turn.extra["files"]
+    assert "[file main.py" in out and "print('hi')" in out
+    assert "[PDF notes.pdf, 1 pages]" in out and "the secret word is pord" in out
+    assert "song.mp3" in out and "can't open" in out
+    assert turn.images and turn.images[0][0] == "image/png"
+    assert "big.log (on the message they replied to)" in out
+    assert turn.extra["file_names"] == ["main.py", "notes.pdf", "song.mp3", "cat.png", "big.log"]
+
+    long = SimpleNamespace(images=[], extra={})
+    asyncio.run(files.read(long, [att("huge.txt", "text/plain", ("line\n" * 10000).encode())]))
+    assert "cut off here" in long.extra["files"] and len(long.extra["files"]) < files.MAX_CHARS + 300
+
+
+def test_the_model_sees_files_but_history_keeps_only_names():
+    import asyncio
+    from test_sibyl import FakeBot, StubRouter, temp_store
+    from sibyl_app.brain import Turn
+    s = temp_store()
+    r = StubRouter(["looks fine bro"])
+    bot = FakeBot(s, r)
+    t = Turn(bot=bot, scope="discord:1:2", text="whats wrong with this", author_id="42", author_name="nat", guild_id="1")
+    t.extra["files"] = "[file main.py, 1 KB]\n```\nprint('hi')\n```"
+    t.extra["file_names"] = ["main.py"]
+    asyncio.run(bot.answer_turn(t))
+    assert "print('hi')" in r.seen[0][1][-1]["content"]
+    saved = s.history(bot.row["id"], "discord:1:2", 10)
+    assert saved[0]["content"].endswith("(sent main.py)") and "print('hi')" not in saved[0]["content"]

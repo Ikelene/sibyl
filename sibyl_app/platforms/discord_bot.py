@@ -6,7 +6,7 @@ import io
 import discord
 from discord import app_commands
 
-from .. import emojis
+from .. import emojis, files
 from ..brain import strip_mention
 from .base import COMMANDS, BotBase, Ctx, slash_arg, turn_for
 
@@ -86,14 +86,21 @@ class DiscordBot(BotBase):
         decision = await self.gate(turn, mentioned, replied, self.named(text))
         if not decision:
             return
-        if self.ai["features"].get("images"):
-            for a in message.attachments[:3]:
-                if (a.content_type or "").startswith("image/") and a.size <= MAX_IMAGE:
-                    try:
-                        turn.images.append((a.content_type.split(";")[0], base64.b64encode(await a.read()).decode()))
-                    except Exception as e:  # noqa: BLE001
-                        self.log.warning("couldn't read a picture: %s", e)
+        await files.read(turn, self.attachments_of(message), images=self.ai["features"].get("images"))
         await self.answer_turn(turn, decision=decision)
+
+    @staticmethod
+    def attachments_of(message):
+        """its files, and the files of the message it replies to"""
+        def wrap(a, replied=False):
+            async def fetch(limit, a=a):
+                return (await a.read())[:limit]
+            return files.Attachment(a.filename, a.content_type or "", int(a.size or 0), fetch, replied)
+        out = [wrap(a) for a in message.attachments]
+        ref = message.reference.resolved if message.reference else None
+        if isinstance(ref, discord.Message):
+            out += [wrap(a, True) for a in ref.attachments]
+        return out
 
     # ---- slash commands: the same commands; only the ones that read something get a text field ----
     def _setup_slash(self):

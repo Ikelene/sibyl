@@ -724,7 +724,9 @@ class Brain:
         f = self.feats(turn)
         wants_gif = f.get("gifs") and self.gifs.available() and (gifs.asked(turn.text) or random.random() < float(f.get("gif_chance") or 0))
         system = await self.system_prompt(turn, wants_gif)
-        messages = self.history(turn) + [{"role": "user", "content": f"[{turn.author_name}]: {turn.text}", "images": turn.images}]
+        attached = turn.extra.get("files")  # (text, code and PDFs they sent, read for it; only their names go in the history)
+        messages = self.history(turn) + [{"role": "user", "content": f"[{turn.author_name}]: {turn.text}" +
+                                          (f"\n\nattached:\n{attached}" if attached else ""), "images": turn.images}]
         third = None
         if f.get("third_options"):  # Jarvis's "secret third options": hot/cold -> pord, accept/decline -> sicnorp, ...
             from . import jarvis_third
@@ -817,7 +819,8 @@ class Brain:
         if turn.extra.get("wake"):
             turn.extra["woke_said"] = said.strip()
         self.store.add_history(self.bot.row["id"], turn.scope, "user", turn.extra.get("history_text") or
-                               (turn.text + (" (sent a picture)" if turn.images else "")), turn.author_name)
+                               (turn.text + (f" (sent {', '.join(turn.extra['file_names'])})" if turn.extra.get("file_names")
+                                             else " (sent a picture)" if turn.images else "")), turn.author_name)
         if reply.edit:
             said = f"[edit: {reply.edit}]\n" + said
         if reply.gif:

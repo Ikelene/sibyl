@@ -19,6 +19,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import aiohttp
 
+from .. import files
 from .base import BotBase, Ctx, NullTyping, turn_for
 
 UA = "Mozilla/5.0 Ember"
@@ -429,18 +430,22 @@ class NookaraBot(BotBase):
         t = self._turn(f"nookara:{inst.name}:{sid}:{cid}", clean or "(no words)", username, author.get("display_name") or username,
                        guild_id=sid, channel_id=cid, extra={"inst": inst, "sid": sid, "data": r})
         t.owner_space = self.is_owner_name(username)
-        if self.ai["features"].get("images"):
-            for a in (r.get("attachments") or [])[:3]:
-                if (a.get("type") or "") == "image" and a.get("url") and int(a.get("size") or 0) <= MAX_IMAGE:
-                    url = a["url"] if a["url"].startswith("http") else inst.origin + a["url"]
-                    try:
-                        async with self.http.get(url, timeout=aiohttp.ClientTimeout(total=20)) as resp:
-                            if resp.status == 200:
-                                mime = (resp.headers.get("Content-Type") or "image/png").split(";")[0]
-                                t.images.append((mime, base64.b64encode(await resp.content.read(MAX_IMAGE)).decode()))
-                    except Exception as e:  # noqa: BLE001
-                        self.log.info("couldn't read a picture: %s", e)
-        if not text and not t.images:
+        items = []
+        for a in r.get("attachments") or []:
+            if not a.get("url"):
+                continue
+            url = a["url"] if a["url"].startswith("http") else inst.origin + a["url"]
+
+            async def fetch(limit, url=url):
+                async with self.http.get(url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                    if resp.status != 200:
+                        raise RuntimeError(f"HTTP {resp.status}")
+                    return await resp.content.read(limit)
+            mime = a.get("mime") or a.get("content_type") or ("image/png" if a.get("type") == "image" else "")
+            name = a.get("name") or a.get("filename") or url.rsplit("/", 1)[-1].split("?")[0] or "file"
+            items.append(files.Attachment(name, mime, int(a.get("size") or 0), fetch))
+        await files.read(t, items, images=self.ai["features"].get("images"))
+        if not text and not t.images and not t.extra.get("files"):
             return
         self.spawn(self._handle(t, mentioned, replied, text))
 
