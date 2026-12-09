@@ -67,3 +67,16 @@ if __name__ == "__main__":
     import unittest
     suite = unittest.TestSuite(unittest.FunctionTestCase(f) for n, f in sorted(globals().items()) if n.startswith("test_"))
     raise SystemExit(not unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful())
+
+
+def test_slang_moved_from_features_to_the_ais_style():
+    import os
+    import tempfile
+    from sibyl_app.store import Store
+    s = Store(os.path.join(tempfile.mkdtemp(), "x.db"))
+    s.set("ai", {"name": "J", "features": {"slang": True, "slang_chance": 0.3, "slang_words": "rizz = charm"}})
+    ai = s.ai()
+    assert ai["style"]["slang"] is True and ai["style"]["slang_chance"] == 0.3 and ai["style"]["slang_words"] == "rizz = charm"
+    assert "slang" not in ai["features"]
+    s.save_ai(ai)
+    assert "slang" not in s.get("ai")["features"] and s.get("ai")["style"]["slang"] is True

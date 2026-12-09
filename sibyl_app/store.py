@@ -153,6 +153,9 @@ AI_DEFAULTS = {
         "typo_rate": 0.0,         # 0-1 per word, at most one typo per message
         "fix_typos": 0.0,         # 0-1: how often it notices a typo and edits the message to fix it
         "emojis": True,           # off: no emojis or kaomoji in its messages (taken out if the model writes them anyway)
+        "slang": False,           # shown a few gen z slang words each reply (or the ones the person used) to work in
+        "slang_chance": 0.6,
+        "slang_words": "",        # this AI's own word list (`word = meaning | example` per line); '' = the built-in one
     },
     "features": {
         "memories": True,
@@ -172,9 +175,6 @@ AI_DEFAULTS = {
         "reports": True,       # may flag people (block dodging, prompt injection...) for the owner: Reports page
         "skip": True,          # may choose to send nothing at all when a message doesn't need an answer
         "third_options": False,  # Jarvis's "secret third options": his replies swap hot/cold -> pord, accept/decline -> sicnorp, etc.
-        "slang": False,          # shown a few gen z slang words each reply (or the ones the person used) to work in
-        "slang_chance": 0.6,
-        "slang_words": "",       # this AI's own word list (`word = meaning | example` per line); '' = the built-in one
         "edits": False,          # may change its last message with [edit: new text], like a person fixing what they sent
         "schedule": True,        # may set itself tasks for later ([schedule: tomorrow 9am | what]) and is woken up for them
         "free_will": False,      # wakes up on its own now and then (nobody asked) and may talk, use a tool, schedule or join voice
@@ -211,6 +211,19 @@ def merged(base, over):
     return out
 
 
+def _moved(ai):
+    """settings that moved since an AI was saved: slang was a feature, now it's part of the AI's chat style"""
+    feats = (ai or {}).get("features") or {}
+    if not any(k in feats for k in ("slang", "slang_chance", "slang_words")):
+        return ai
+    ai = copy.deepcopy(ai)
+    style = ai.setdefault("style", {})
+    for k in ("slang", "slang_chance", "slang_words"):
+        if k in ai["features"]:
+            style.setdefault(k, ai["features"].pop(k))
+    return ai
+
+
 class Store:
     def __init__(self, path):
         self.path = path
@@ -241,7 +254,7 @@ class Store:
     def ai(self, key=""):
         """the AI `key` names ('' or one that's gone: the main one), with every default filled in"""
         extra = (self.get("ais", {}) or {}).get(key) if key else None
-        return merged(AI_DEFAULTS, extra if extra is not None else (self.get("ai", {}) or {}))
+        return merged(AI_DEFAULTS, _moved(extra if extra is not None else (self.get("ai", {}) or {})))
 
     def save_ai(self, ai, key=""):
         clean = merged(AI_DEFAULTS, {k: v for k, v in (ai or {}).items() if k in AI_DEFAULTS})

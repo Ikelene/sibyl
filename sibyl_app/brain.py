@@ -442,8 +442,9 @@ class Brain:
         if f.get("edits"):
             parts.append("\n[EDIT]: like anyone in a chat, you can change the last message you sent here: [edit: the whole new text] "
                          "on its own line. use it to fix a mistake or add something you forgot to your last message, not for a new answer.\n")
-        if f.get("slang"):
-            parts.append(slang.prompt(turn.text, float(f.get("slang_chance", 0.6)), slang.parse(f.get("slang_words"))))
+        st = self.config["style"]
+        if st.get("slang"):  # (part of the AI's chat style, its own words)
+            parts.append(slang.prompt(turn.text, float(st.get("slang_chance", 0.6)), slang.parse(st.get("slang_words"))))
         if f.get("computer"):
             parts.append(computer_prompt(self.store.settings(), f))
         if f.get("gifs") and self.gifs.available():

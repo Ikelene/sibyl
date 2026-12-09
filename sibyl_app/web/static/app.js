@@ -397,6 +397,11 @@ async function pageAI(tab) {
         ${field("Typos (0-1 per word)", "style.typo_rate", c.style.typo_rate || 0, { type: "number", step: "0.005", min: 0, max: 1, hint: "At most one per message. 0.015 is a person on a keyboard." })}
         ${field("Fixes its typos (0-1)", "style.fix_typos", c.style.fix_typos || 0, { type: "number", step: "0.05", min: 0, max: 1, hint: "How often it notices one and edits the message a few seconds later." })}
       </div>
+      ${toggle("Slang", "style.slang", c.style.slang, "Each reply it's shown a few words from its own list (or the ones the person used) to work in.")}
+      <div class="grid g2">
+        ${field("Slang chance (0-1)", "style.slang_chance", c.style.slang_chance ?? 0.6, { type: "number", step: "0.05", min: 0, max: 1, hint: "How often it's told to use one when nobody said any." })}
+      </div>
+      ${field("Its slang words", "style.slang_words", c.style.slang_words || META.slang_default, { type: "textarea", rows: 8, hint: "This AI's own list, one per line: <span class=\"mono\">word = what it means | how it could say it</span>. Clear it all to go back to the built-in list." })}
     </div></fieldset>
 
     <div class="row end"><button class="primary" type="submit">${icon("check")}Save</button></div>
@@ -484,10 +489,6 @@ async function pageFeatures() {
       ${field("Counts as hanging out after (min)", "autonomy.vc_minutes", a.vc_minutes ?? 5, { type: "number", min: 0, hint: "People in a voice channel this long are shown to it as hanging out there." })}`)}
     ${card("pencil", "Edits its messages", `
       ${toggle("On", "features.edits", f.edits, "It can change the last message it sent in a chat, like a person fixing what they wrote. Typo fixing is under the AI's chat style.")}`)}
-    ${card("chat", "Slang", `
-      ${toggle("On", "features.slang", f.slang, "Each reply it's shown a few words from its list (or the ones the person used) to work in.")}
-      ${field("Chance", "features.slang_chance", f.slang_chance ?? 0.6, { type: "number", step: "0.05", min: 0, max: 1, hint: "How often it's told to use one when nobody said any." })}
-      ${field("Its words", "features.slang_words", f.slang_words || META.slang_default, { type: "textarea", rows: 8, hint: "This AI's own list, one per line: <span class=\"mono\">word = what it means | how it could say it</span>. Clear it all to go back to the built-in list." })}`)}
     ${card("heart", "Reactions", `
       ${toggle("On", "features.reactions", f.reactions, "It may put an emoji on a message, instead of or on top of a reply. Needs the Add Reactions permission.")}`)}
     ${card("eye", "Pictures", `
