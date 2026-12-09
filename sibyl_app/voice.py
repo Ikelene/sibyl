@@ -68,7 +68,7 @@ def speakable(text, limit=MAX_SPOKEN):
 
 
 _LEAD = r"(?:(?:hey|yo|ok|okay|hi|please|pls|plz|can you|could you|will you|come|go|now|just|and)\s+)*"
-_LEAVE = re.compile(rf"{_LEAD}(?:leave|get out of|get off|hop off|exit|disconnect from)(?:\s+(?:the|my|our|this))?\s+(?:vc|voice|call|voice channel|voice chat)(?:\s+(?:please|pls|plz|now))*")
+_LEAVE = re.compile(rf"{_LEAD}(?:leave|get out of|get off|hop off|exit|disconnect from)(?:\s+(?:the|my|our|this))?\s+(?:vc|voice|call|voice channel|voice chat)(?:\s+(?:please|pls|plz|now|bro|bruh|dude|man|mate|buddy|bud|rn|already))*")
 _STOP = re.compile(rf"{_LEAD}(?:stop|stop talking|shut up|be quiet|quiet|hush|silence|never ?mind|enough)(?: (?:please|now))?")
 _DEAF = re.compile(rf"{_LEAD}stop listening(?: (?:to (?:me|us)|please|now))*")
 _NOISE = {"", "you", "thank you", "thanks for watching", "thank you for watching", "bye", "okay", "ok", "hmm", "mm", "uh", "um", "oh", "so"}  # what whisper makes of noise
@@ -326,6 +326,8 @@ class Call:
         self.chiming = False
         self.last_chime = 0.0      # monotonic: when it last joined in by itself
         self.since_chime = 0       # lines heard since then
+        self.last_talk = 0.0       # monotonic: when anyone (it too) last said something in the call
+        self.idle_asked = 0.0      # monotonic: when it was last asked whether to leave a quiet call
         self.said = ""
         self.quiet_at = 0.0
         self.partner, self.partner_until = None, 0.0
@@ -406,6 +408,7 @@ class Call:
         self.partner, self.said, self.quiet_at = None, "", 0.0
         self.overheard.clear()
         self.since_chime, self.last_chime = 0, time.monotonic()  # (not straight away after joining)
+        self.last_talk = self.idle_asked = time.monotonic()
         self.speaker = asyncio.create_task(self._speak(self.queue))
         self.tasks = [asyncio.create_task(self._read(self.proc)), self.speaker, asyncio.create_task(self._understand(self.heard))]
         if self.user:
@@ -446,6 +449,7 @@ class Call:
                 await self.proc.stdin.drain()
                 self.said = text
                 self.quiet_at = time.monotonic() + len(pcm) / 96000
+                self.last_talk = self.quiet_at
                 if self.partner:
                     self.partner_until = self.quiet_at + FOLLOW_UP
                 await asyncio.sleep(len(pcm) / 96000)
@@ -466,6 +470,7 @@ class Call:
                 if _plain(text) in _NOISE:
                     continue
                 self.overheard.append((time.monotonic(), name, text))
+                self.last_talk = time.monotonic()
                 self.since_chime += 1
                 if not called(text, self.name()) and (user != self.partner or began > self.partner_until):
                     if self.on_overheard and not self.chiming:

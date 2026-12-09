@@ -148,3 +148,10 @@ def test_in_a_call_it_follows_the_talk_and_may_join_in():
     assert spoken == [("nat", "jarvis who won the game")]
     assert len(overheard) >= 1 and "nat: did anyone watch the game" in overheard[0]
     assert call.transcript().splitlines() == ["nat: did anyone watch the game", "milo: yeah it was wild", "nat: jarvis who won the game"]
+
+
+def test_asked_to_leave_in_plain_words():
+    from sibyl_app import voice
+    assert voice.spoken_intent("leave the voice chat bro", "Jarvis") == "leave"
+    assert voice.spoken_intent("jarvis leave vc rn", "Jarvis") == "leave"
+    assert voice.spoken_intent("i might leave the vc for a bit", "Jarvis") is None

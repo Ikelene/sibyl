@@ -113,7 +113,10 @@ class EmberBot(GatewayBot):
         super().on_ready(conn)
         if not conn.dm_only:
             self.spawn(self._register(conn))
-            self.call_for(conn).gateway_up({"id": f"b:{conn.user.get('id')}", "username": conn.user.get("username") or self.row["name"]})
+            call = self.call_for(conn)
+            call.gateway_up({"id": f"b:{conn.user.get('id')}", "username": conn.user.get("username") or self.row["name"]})
+            if not call.active:  # (after a restart Ember can still show it in the channel it was in)
+                self.spawn(self._not_in_voice(conn))
         elif not self._emojis_synced:  # Nookara's own API: its icons as the bot's personal emojis, once per start
             self._emojis_synced = True
             self.spawn(self.sync_emojis(conn))
@@ -131,6 +134,51 @@ class EmberBot(GatewayBot):
                                                        voice=lambda: self.ai.get("voice") or {})
             call.on_overheard = self.on_overheard
         return call
+
+    async def _leave_soon(self, call):
+        """leave once it has finished talking (its goodbye is usually queued right after the tag), 20 s at most"""
+        await asyncio.sleep(2)
+        for _ in range(40):
+            if not call.busy_speaking():
+                break
+            await asyncio.sleep(0.5)
+        if call.active:
+            await call.leave()
+
+    async def _not_in_voice(self, conn):
+        await asyncio.sleep(2)
+        if conn.ws is not None and not self.call_for(conn).active:
+            with contextlib.suppress(Exception):
+                await conn.ws.send_json({"op": 4, "d": {"channel_id": None}})
+
+    async def voice_tick(self):
+        """every half minute: a call where nobody has said anything for a while makes it think about leaving; much longer
+        than that and it just goes"""
+        cfg = autonomy.settings(self.ai)
+        idle = float(cfg.get("vc_idle_minutes", 10)) * 60
+        now = time.monotonic()
+        for call in list(self.calls.values()):
+            if not call.active or call.chiming:
+                continue
+            quiet = now - call.last_talk
+            if quiet > idle * 3:
+                self.log.info("[%s] nothing said in voice for %d min, leaving", call.label, quiet // 60)
+                await call.leave()
+            elif quiet > idle and now - call.idle_asked > idle and not call.busy_speaking():
+                call.idle_asked = now
+                t = self.wake_turn(call.text_scope, "", "(voice chat)", guild_id=call.guild, channel_id=call.text_channel)
+                if t is None:
+                    continue
+                people = next((p for c, _, p, _ in call.states.busy(call.guild) if c == call.channel), [])
+                hears = "you can hear them" if call.listening else "you can't hear people (no speech-to-text), only your own words count"
+                t.text = (f"[voice idle] you're in the voice channel {call.states.channel_name(call.guild, call.channel)} with "
+                          f"{', '.join(people) or 'nobody'}, and nothing has been said there for {int(quiet // 60)} min ({hears}). "
+                          "stay, or leave by writing [voice: leave] (you can say a short goodbye on the line before it). "
+                          "if you'd rather stay, write only [skip].")
+                t.extra["voice"] = True
+                t.extra["wake"] = "voice_idle"
+                t.extra["history_text"] = "(the voice call had gone quiet)"
+                await self.answer_turn(t, wake=True)
 
     def on_dispatch(self, conn, name, d):
         if not conn.dm_only:
@@ -177,7 +225,8 @@ class EmberBot(GatewayBot):
                       if call.listening else "") + ". ")
         return ("\n[VOICE]: this server's voice channels: " + ", ".join(chans.values()) + ". who's in voice now:\n" + rows + "\n" + where +
                 "[voice: join channel name] joins one (you talk there with your voice, and this chat is where you're linked to), "
-                "[voice: say text] says something out loud there, [voice: leave] leaves. join when people ask you to, or when a few people "
+                "[voice: say text] says something out loud there, [voice: leave] leaves (only the tag does it: saying you're leaving "
+                "without it leaves you sitting there). leave when asked, or when the call has gone quiet and you'd rather go. join when people ask you to, or when a few people "
                 "have been hanging out in voice a while and you'd like to be there; don't join empty channels.\n")
 
     async def voice_action(self, turn, value):
@@ -189,8 +238,8 @@ class EmberBot(GatewayBot):
         if verb in ("leave", "exit", "disconnect"):
             if not call.active:
                 return "you weren't in a voice channel"
-            await call.leave()
-            return "left the voice channel"
+            self.spawn(self._leave_soon(call))  # (after whatever it says on its way out)
+            return "leaving the voice channel"
         if verb in ("say", "speak"):
             if not call.active:
                 return "you're not in a voice channel"
@@ -279,6 +328,11 @@ class EmberBot(GatewayBot):
         await super().deliver(turn, reply, ctx)
         for m in reply.messages:
             self.read_out(turn, m)
+        if call and call.active and str(turn.guild_id) == str(call.guild) and not reply.skipped \
+                and voice.spoken_intent(turn.text, self.ai.get("name") or self.row["name"]) == "leave":
+            self.log.info("[%s] %s asked it to leave voice", call.label, turn.author_name)
+            await asyncio.sleep(2)  # (let the goodbye be heard)
+            await call.leave()
 
     def read_out(self, turn, text):
         call = self._call_of(turn)

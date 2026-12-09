@@ -136,6 +136,7 @@ AI_DEFAULTS = {
         "free_max": 120,
         "vc_minutes": 5,       # people in a voice channel this long count as "hanging out in voice" (free will may join them)
         "vc_chime_seconds": 45,  # in a call: at least this long between joining in by itself
+        "vc_idle_minutes": 10,   # nothing said in its call this long: it thinks about leaving (3x this: it leaves)
     },
     "images_chain": "",       # answers messages with pictures in them, a model that can see ('' = the main one)
     "history": 24,

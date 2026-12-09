@@ -160,6 +160,9 @@ class Waker:
             await self.fire_due(now)
         if self.bot.ai["features"].get("free_will"):
             await self.maybe_free_will(now)
+        voice_tick = getattr(self.bot, "voice_tick", None)
+        if voice_tick:
+            await voice_tick()
 
     # -- scheduled tasks --
     async def fire_due(self, now):
