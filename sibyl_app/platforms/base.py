@@ -6,7 +6,7 @@ import random
 import re
 import time
 
-from .. import autonomy, emojis, plugins, style
+from .. import autonomy, emojis, plugins, style, wake
 from ..brain import Brain, Steps, Turn, user_scope
 from ..version import credits_text
 
@@ -84,6 +84,7 @@ class BotBase:
         self._plugins = (None, [])
         self.brain = Brain(self)
         self.autonomy = autonomy.Autonomy(self)
+        self.waker = wake.Waker(self)
         self.status = "starting"
         self.error = ""
         self.user_id = ""
@@ -357,13 +358,14 @@ class BotBase:
             return None
         return await self.autonomy.gate(turn, mentioned, replied, named)
 
-    async def answer_turn(self, turn, ctx=None, decision=None):
+    async def answer_turn(self, turn, ctx=None, decision=None, wake=False):
+        """`wake`: nobody wrote this (a scheduled task or free will), so the loop guard doesn't count it"""
         if decision is not None and decision.action == "react":  # just an emoji: no model call, no message
             await self.react(turn, decision.emoji)
             return
         if decision is not None and decision.reacts:
             turn.extra["react"] = decision.emoji
-        if ctx is None and self.looping(turn):
+        if ctx is None and not wake and self.looping(turn):
             self.log.info("not answering %s in %s: answered them %d times in %ds already", turn.author_name, turn.scope, LOOP_LIMIT, LOOP_WINDOW)
             return
         lock = self.locks.setdefault(turn.scope, asyncio.Lock())
@@ -550,6 +552,27 @@ class BotBase:
 
     async def dm_owner(self, text):
         raise NotImplementedError
+
+    def wake_turn(self, scope, author_id, author_name, **kw):
+        """a Turn for a chat it isn't answering a message in (a scheduled task waking it up), or None when that chat can't be
+        reached right now. It borrows what the platform keeps about the chat (its connection) from the last message seen there."""
+        t = turn_for(self, scope, "", author_id, author_name, **kw)
+        last = (self.autonomy.chats.get(scope) or {}).get("turn")
+        if last is not None:
+            t.extra = {k: v for k, v in last.extra.items() if k != "react"}
+        return t
+
+    def voice_hangouts(self, turn):
+        """voice channels in turn's server where people have been for a while: [(channel name, [names], minutes)]"""
+        return []
+
+    def voice_prompt(self, turn):
+        """[VOICE] for the system prompt ('' where the platform has no voice)"""
+        return ""
+
+    async def voice_action(self, turn, value):
+        """[voice: join name / leave / say text] -> what happened, for the model"""
+        return "voice channels aren't available here"
 
 
 class NullTyping:

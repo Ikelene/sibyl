@@ -8,7 +8,7 @@ import time
 import re
 from dataclasses import dataclass, field
 
-from . import CREATOR, NAME, REPO_URL, autonomy, computer, forge, plugins, privacy, slang, style, tools
+from . import CREATOR, NAME, REPO_URL, autonomy, computer, forge, plugins, privacy, slang, style, tools, wake
 from .tools import email as mail
 from .tools import gifs, ui, web
 
@@ -450,6 +450,10 @@ class Brain:
             parts.append(gifs.prompt(await self.gifs.names(), gif_planned))
         if f.get("ui") and self.ui:
             parts.append(ui.prompt())
+        if f.get("schedule", True):
+            parts.append(wake.prompt(self.store, self.bot.row["id"], turn, autonomy.settings(self.config)["timezone"]))
+        if f.get("voice"):
+            parts.append(self.bot.voice_prompt(turn))
         parts += [p for p in plugins.call(self.bot.plugins, "system", turn) if p]
         parts.append("\n[NOW]: what this prompt lists is what you can do right now, and it changes. if earlier messages in this chat "
                      "say you couldn't do something that is listed here now (read email, browse, use the computer...), that's out "
@@ -677,6 +681,29 @@ class Brain:
                 self.store.add_memory(None, user_scope(turn), value[:500], subject=turn.author_name, ai=self.bot.ai_key)
                 reply.notes.append(f"remembered: {value[:80]}")
                 await steps.done(line, f"remembered: {_short(value)}")
+            elif name == "schedule" and self.feats(turn).get("schedule", True):
+                line = await steps.start(f"scheduling: {_short(wake.split(value)[1] or value)}", kind="schedule")
+                try:
+                    sid, due = self.bot.waker.schedule(turn, value)
+                    when = wake.say_when(due, autonomy.settings(self.config)["timezone"])
+                    reply.notes.append(f"scheduled #{sid} for {when}")
+                    await steps.done(line, f"scheduled #{sid} for {when}: {_short(wake.split(value)[1], 60)}")
+                except ValueError as e:
+                    notes.append(f"(couldn't schedule that: {e})")
+                    await steps.done(line, f"couldn't schedule: {_short(e)}", failed=True)
+            elif name == "unschedule" and self.feats(turn).get("schedule", True):
+                n = self.bot.waker.unschedule(turn, value)
+                line = await steps.start(f"cancelling task {_short(value, 20)}", kind="schedule")
+                await steps.done(line, f"cancelled task {_short(value, 20)}" if n else f"no waiting task {_short(value, 20)} here", failed=not n)
+            elif name == "voice" and self.feats(turn).get("voice"):
+                line = await steps.start(f"voice: {_short(value, 60)}", kind="voice")
+                try:
+                    said = await self.bot.voice_action(turn, value)
+                    reply.notes.append(f"voice: {_short(said, 60)}")
+                    await steps.done(line, said)
+                except Exception as e:  # noqa: BLE001
+                    notes.append(f"(voice: {e})")
+                    await steps.done(line, f"voice failed: {_short(e)}", failed=True)
             elif name == "forget" and self.memories_ok(turn) and value:
                 line = await steps.start(f"forgetting: {_short(value)}", kind="forget")
                 gone = self.store.memories(bid, user_scope(turn), search=value[:100], limit=3, ai=self.bot.ai_key)
@@ -763,7 +790,7 @@ class Brain:
             reply.ui = await self.ui.build(ui_tag, turn.text)
             await steps.done(line, "built it" if reply.ui else "couldn't build that", failed=not reply.ui)
 
-        skip = f.get("skip", True) and tools.skipped(raw) and not text and not reply.ui and not reply.files \
+        skip = (f.get("skip", True) or bool(turn.extra.get("wake"))) and tools.skipped(raw) and not text and not reply.ui and not reply.files \
             and not reply.gif and not reply.hosted and not reply.edit
         if skip:
             reply.skipped = True
@@ -782,8 +809,13 @@ class Brain:
         plugins.call(self.bot.plugins, "after", turn, reply)
 
         # history keeps what was said, with the gif / ui as tags so the model knows it sent them
-        self.store.add_history(self.bot.row["id"], turn.scope, "user", turn.text + (" (sent a picture)" if turn.images else ""), turn.author_name)
         said = "\n".join(list(steps.spoken) + reply.messages)
+        if turn.extra.get("wake") and skip and not said.strip():
+            return reply  # woke up and chose to do nothing: nothing to remember
+        if turn.extra.get("wake"):
+            turn.extra["woke_said"] = said.strip()
+        self.store.add_history(self.bot.row["id"], turn.scope, "user", turn.extra.get("history_text") or
+                               (turn.text + (" (sent a picture)" if turn.images else "")), turn.author_name)
         if reply.edit:
             said = f"[edit: {reply.edit}]\n" + said
         if reply.gif:

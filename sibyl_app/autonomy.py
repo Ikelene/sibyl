@@ -57,6 +57,8 @@ def settings(ai):
         "timezone": str(c.get("timezone") or "America/Edmonton"),
         "owner_always": bool(c.get("owner_always", True)),
         "allow": ids(c.get("allow")), "deny": ids(c.get("deny")),
+        "free_min": num("free_min", 45, 5, 1440), "free_max": num("free_max", 120, 5, 2880),
+        "vc_minutes": num("vc_minutes", 5, 0, 600),
     }
 
 
@@ -331,6 +333,10 @@ class Autonomy:
                 await self.tick()
             except Exception:  # noqa: BLE001
                 log.exception("autonomy tick failed")
+            try:
+                await self.bot.waker.tick()
+            except Exception:  # noqa: BLE001
+                log.exception("scheduled tasks / free will failed")
 
     def stop(self):
         if self.task:

@@ -160,6 +160,7 @@ class Connection:
                         raise RuntimeError("invalid session (is the token right?)")
             finally:
                 self.ws = None
+                self.bot.on_gateway_down(self)
                 hb.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await hb
@@ -174,6 +175,8 @@ class Connection:
             self.bot.spawn(self.bot.on_gateway_message(self, d))
         elif name == "INTERACTION_CREATE" and self.user:
             self.bot.spawn(self.bot.on_interaction(self, d))
+        if name not in ("READY", "MESSAGE_CREATE", "INTERACTION_CREATE"):
+            self.bot.on_dispatch(self, name, d)  # (voice states, servers, channels: Ember voice)
 
     async def run(self):
         delay = 5
@@ -231,7 +234,14 @@ class GatewayBot(BotBase):
         t.add_done_callback(self.tasks.discard)
         return t
 
+    def on_dispatch(self, conn, name, d):
+        """every gateway event besides READY, messages and interactions"""
+
+    def on_gateway_down(self, conn):
+        """a connection's websocket closed (it reconnects by itself)"""
+
     def on_ready(self, conn):
+        self.autonomy.ensure_idle()  # (the half-minute loop: scheduled tasks and free will run from it, even before anyone writes)
         self.user_id = str(conn.user.get("id") or "")
         self.user_name = conn.user.get("username") or self.row["name"]
         self.status, self.error = "online", ""
@@ -247,6 +257,19 @@ class GatewayBot(BotBase):
             return False
         un = str(author.get("username") or "").lower()
         return un == name or (bool(OWNER_DOMAIN) and un == f"{name}@{OWNER_DOMAIN}")
+
+    def wake_turn(self, scope, author_id, author_name, **kw):
+        """scope = '<platform>:<host>:<guild or dm>:<channel>': the connection to that host, if it's up"""
+        parts = str(scope).split(":")
+        if len(parts) < 4:
+            return None
+        label = parts[1]
+        conn = next((c for c in self.conns.values() if c.label == label and c.ready.is_set()), None)
+        if conn is None:
+            return None
+        t = turn_for(self, scope, "", author_id, author_name, **kw)
+        t.extra = {"conn": conn, "data": {}}
+        return t
 
     def _turn(self, conn, d, text):
         author = d.get("author") or {}

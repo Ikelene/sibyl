@@ -47,6 +47,12 @@ CREATE TABLE IF NOT EXISTS actions (
     id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER NOT NULL, scope TEXT NOT NULL, ts REAL NOT NULL, text TEXT NOT NULL,
     box TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS actions_scope ON actions (bot_id, scope, id);
+CREATE TABLE IF NOT EXISTS schedules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, bot_id INTEGER NOT NULL, scope TEXT NOT NULL, due REAL NOT NULL, what TEXT NOT NULL,
+    author_id TEXT NOT NULL DEFAULT '', author_name TEXT NOT NULL DEFAULT '', guild_id TEXT NOT NULL DEFAULT '',
+    channel_id TEXT NOT NULL DEFAULT '', is_dm INTEGER NOT NULL DEFAULT 0, owner_space INTEGER NOT NULL DEFAULT 0,
+    created REAL NOT NULL, status TEXT NOT NULL DEFAULT 'waiting');
+CREATE INDEX IF NOT EXISTS schedules_due ON schedules (status, due);
 CREATE TABLE IF NOT EXISTS blocked (platform TEXT NOT NULL, user_id TEXT NOT NULL, user_name TEXT NOT NULL DEFAULT '',
     reason TEXT NOT NULL DEFAULT '', ts REAL NOT NULL, PRIMARY KEY (platform, user_id));
 """
@@ -94,6 +100,11 @@ DEFAULT_SETTINGS = {
     "computer.site_days": 14,
     "logs.keep_days": 14,
     "history.keep_days": 30,
+    "voice.node": "",               # Ember voice: the node binary for voice/helper.js ('' = /opt/node/bin/node or node on PATH)
+    "voice.tts_voice": "Amazon Australian English (Russell)",  # Read Aloud's Polly voice it speaks with
+    "voice.phone_filter": True,     # pitch/speed/loudness of the phone Jarvis
+    "voice.transcribe_url": "",     # speech-to-text: a faster-whisper server with POST /transcribe ('' = it only talks, never listens)
+    "voice.alone_seconds": 60,      # leaves a voice channel after this long with nobody in it
 }
 
 # the AI itself: one personality, one set of models, features and memories, shared by every bot. Edited on the web UI's AI page.
@@ -123,6 +134,9 @@ AI_DEFAULTS = {
         "owner_always": True,  # its owner's pings and name always get an answer
         "allow": "",           # channel ids it may act on its own in ('' = all)
         "deny": "",            # channel ids it never acts on its own in
+        "free_min": 45,        # free will: it wakes up on its own every free_min..free_max minutes and may do something
+        "free_max": 120,
+        "vc_minutes": 5,       # people in a voice channel this long count as "hanging out in voice" (free will may join them)
     },
     "images_chain": "",       # answers messages with pictures in them, a model that can see ('' = the main one)
     "history": 24,
@@ -162,6 +176,9 @@ AI_DEFAULTS = {
         "slang_chance": 0.6,
         "slang_words": "",       # this AI's own word list (`word = meaning | example` per line); '' = the built-in one
         "edits": False,          # may change its last message with [edit: new text], like a person fixing what they sent
+        "schedule": True,        # may set itself tasks for later ([schedule: tomorrow 9am | what]) and is woken up for them
+        "free_will": False,      # wakes up on its own now and then (nobody asked) and may talk, use a tool, schedule or join voice
+        "voice": False,          # Ember: sees who's in voice channels, can join ([voice: join name]) and talks/listens there
     },
     "plugins": "",            # comma-separated plugin names from plugins/
 }
@@ -407,6 +424,34 @@ class Store:
         else:
             self.run("DELETE FROM history WHERE bot_id = ? AND scope = ?", (bot_id, scope))
             self.run("DELETE FROM actions WHERE bot_id = ? AND scope = ?", (bot_id, scope))
+
+    # ---- tasks the AI scheduled for itself: at `due` it wakes up in that chat with "Scheduled task: <what>"
+    def add_schedule(self, bot_id, turn, due, what):
+        return self.run("INSERT INTO schedules (bot_id, scope, due, what, author_id, author_name, guild_id, channel_id, is_dm, owner_space, "
+                        "created) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (bot_id, turn.scope, float(due), str(what)[:1000], str(turn.author_id or ""), str(turn.author_name or ""),
+                         str(turn.guild_id or ""), str(turn.channel_id or ""), int(bool(turn.is_dm)), int(bool(turn.owner_space)),
+                         time.time()))
+
+    def schedules(self, bot_id=None, scope=None, status="waiting", limit=50):
+        sql, args = "SELECT * FROM schedules WHERE status = ?", [status]
+        if bot_id is not None:
+            sql, args = sql + " AND bot_id = ?", args + [bot_id]
+        if scope is not None:
+            sql, args = sql + " AND scope = ?", args + [scope]
+        return self.q(sql + " ORDER BY due LIMIT ?", args + [limit])
+
+    def due_schedules(self, bot_id, now):
+        return self.q("SELECT * FROM schedules WHERE bot_id = ? AND status = 'waiting' AND due <= ? ORDER BY due", (bot_id, now))
+
+    def set_schedule_status(self, sid, status, bot_id=None, scope=None):
+        sql, args = "UPDATE schedules SET status = ? WHERE id = ?", [status, int(sid)]
+        if bot_id is not None:
+            sql, args = sql + " AND bot_id = ?", args + [bot_id]
+        if scope is not None:
+            sql, args = sql + " AND scope = ?", args + [scope]
+        with self.lock:
+            return self.db.execute(sql, args).rowcount
 
     # ---- what the AI did with its tools, so it remembers between messages (box: the sandbox it happened in, '' = outside it)
     def add_action(self, bot_id, scope, text, box="", keep=60):

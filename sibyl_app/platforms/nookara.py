@@ -363,6 +363,21 @@ class NookaraBot(BotBase):
             await self.http.close()
 
     # ---- who's who ----
+    def wake_turn(self, scope, author_id, author_name, **kw):
+        """a scheduled task's chat: a DM by its peer, a server channel through the instance it's on"""
+        t = super().wake_turn(scope, author_id, author_name, **kw)
+        if t.extra:
+            return t
+        if kw.get("is_dm"):
+            t.extra = {"dm": kw.get("channel_id") or author_id}
+            return t
+        name = str(scope).split(":")[1] if str(scope).count(":") >= 3 else ""
+        inst = next((i for i in self.instances.values() if i.name == name), None)
+        if inst is None:
+            return None
+        t.extra = {"inst": inst, "sid": kw.get("guild_id") or "", "data": {}}
+        return t
+
     def is_owner_name(self, username):
         name = str(self.config.get("owner_username") or "").lower().strip()
         un = str(username or "").lower()

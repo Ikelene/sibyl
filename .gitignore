@@ -13,3 +13,4 @@ sibyl_state.json
 # private personalities: only the example plugin is in the repo
 plugins/*
 !plugins/example.py
+voice/node_modules/

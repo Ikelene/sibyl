@@ -33,6 +33,7 @@ class DiscordBot(BotBase):
         @c.event
         async def on_ready():
             self.user_id, self.user_name = str(c.user.id), c.user.name
+            self.autonomy.ensure_idle()  # scheduled tasks and free will run from its half-minute loop
             self.status, self.error = "online", ""
             self.log.info("Discord ready as %s (%s) in %d servers", c.user, c.user.id, len(c.guilds))
             try:
@@ -160,12 +161,14 @@ class DiscordBot(BotBase):
 
     async def send_text(self, turn, text):
         message = turn.extra.get("message")
-        channel = message.channel if message else self.client.get_channel(int(turn.channel_id))
+        channel = message.channel if message else (self.client.get_channel(int(turn.channel_id)) or
+                                                   await self.client.fetch_channel(int(turn.channel_id)))
         return await channel.send(text[:2000])
 
     async def send_file(self, turn, name, data, mime):
         message = turn.extra.get("message")
-        channel = message.channel if message else self.client.get_channel(int(turn.channel_id))
+        channel = message.channel if message else (self.client.get_channel(int(turn.channel_id)) or
+                                                   await self.client.fetch_channel(int(turn.channel_id)))
         await channel.send(file=discord.File(io.BytesIO(data), filename=name))
 
     @staticmethod

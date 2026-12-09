@@ -1,0 +1,14 @@
+{
+  "name": "sibyl-ember-voice",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Voice helper for Sibyl on Ember: plays speech into a voice channel and hands back what people say (signalling goes through the bot gateway, sibyl_app/voice.py)",
+  "type": "module",
+  "main": "helper.js",
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "opusscript": "^0.1.1",
+    "werift": "^0.25.2",
+    "ws": "^8.18.0"
+  }
+}

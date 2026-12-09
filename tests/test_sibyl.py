@@ -290,6 +290,71 @@ class BrainTests(unittest.TestCase):
         s.clear_history(bot.row["id"], "discord:1:2")  # reset / refresh forgets them too
         self.assertEqual(s.actions(bot.row["id"], "discord:1:2"), [])
 
+    def test_it_schedules_tasks_and_wakes_up_for_them(self):
+        import time as T
+        from sibyl_app import wake
+        s = temp_store()
+        owner = dict(author_id="42", author_name="nat", guild_id="1", channel_id="2", owner_space=True)
+        r = StubRouter(["sure, i'll ask then\n[schedule: tomorrow 9am | ask nat how the exam went]", "nat! how did the exam go?"])
+        bot = FakeBot(s, r)
+        asyncio.run(bot.answer_turn(Turn(bot=bot, scope="discord:1:2", text="remind me tomorrow", **owner)))
+        self.assertEqual(bot.sent, ["sure, i'll ask then"])
+        rows = s.schedules(bot.row["id"], "discord:1:2")
+        self.assertEqual([x["what"] for x in rows], ["ask nat how the exam went"])
+        self.assertGreater(rows[0]["due"], T.time() + 3600)
+        self.assertIn("[SCHEDULE]", r.seen[0][0])
+        s.run("UPDATE schedules SET due = ? WHERE id = ?", (T.time() - 5, rows[0]["id"]))
+
+        async def fire():
+            await bot.waker.fire_due(T.time())
+            await asyncio.sleep(0.05)
+        asyncio.run(fire())
+        self.assertEqual(bot.sent[-1], "nat! how did the exam go?")
+        self.assertIn("Scheduled task: ask nat how the exam went", str(r.seen[-1][1][-1]["content"]))
+        self.assertEqual(s.schedules(bot.row["id"], status="done")[0]["id"], rows[0]["id"])
+        self.assertEqual(s.schedules(bot.row["id"]), [])
+
+        # it can say no, cancel, and a woken turn that [skip]s leaves nothing behind
+        with self.assertRaises(ValueError):
+            bot.waker.schedule(Turn(bot=bot, scope="discord:1:2", text="", **owner), "yesterday-ish | x")
+        sid, _ = bot.waker.schedule(Turn(bot=bot, scope="discord:1:2", text="", **owner), "in 2 hours | check the build")
+        self.assertEqual(bot.waker.unschedule(Turn(bot=bot, scope="discord:1:9", text="", **owner), f"#{sid}"), 0)  # other chat
+        self.assertEqual(bot.waker.unschedule(Turn(bot=bot, scope="discord:1:2", text="", **owner), f"#{sid}"), 1)
+
+    def test_it_reads_times_people_say(self):
+        import datetime
+        from sibyl_app.wake import parse_when, say_when
+        now = datetime.datetime(2026, 12, 8, 15, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=-7))).timestamp()
+        at = lambda w: say_when(parse_when(w, "America/Edmonton", now), "America/Edmonton")  # noqa: E731
+        self.assertEqual(at("in 2 hours"), "tue dec 8, 5:00 pm")
+        self.assertEqual(at("in 1h30m"), "tue dec 8, 4:30 pm")
+        self.assertEqual(at("in a bit"), "tue dec 8, 3:20 pm")
+        self.assertEqual(at("tomorrow 9am"), "wed dec 9, 9:00 am")
+        self.assertEqual(at("at 2pm"), "wed dec 9, 2:00 pm")  # already past today
+        self.assertEqual(at("friday 18:00"), "fri dec 11, 6:00 pm")
+        self.assertEqual(at("2026-12-24 10:00"), "thu dec 24, 10:00 am")
+        self.assertEqual(at("tonight"), "tue dec 8, 8:00 pm")
+        with self.assertRaises(ValueError):
+            parse_when("whenever", "America/Edmonton", now)
+
+    def test_voice_states_know_who_has_been_in_voice_a_while(self):
+        from sibyl_app.voice import VoiceStates, speakable, spoken_intent
+        v = VoiceStates()
+        member = lambda name, bot=False: {"user": {"username": name, "bot": bot}}  # noqa: E731
+        v.set_guild({"id": "g", "name": "home", "channels": [{"id": "10", "name": "Living Room", "type": 2}, {"id": "11", "name": "general", "type": 0}],
+                     "voice_states": [{"user_id": "1", "channel_id": "10", "member": member("nat")}]}, now=1000)
+        v.update({"guild_id": "g", "user_id": "2", "channel_id": "10", "member": member("milo")}, now=1500)
+        v.update({"guild_id": "g", "user_id": "3", "channel_id": "10", "member": member("mahi", bot=True)}, now=1500)
+        self.assertEqual(v.busy("g", now=1000 + 600), [("10", "Living Room", ["nat", "milo"], 10)])
+        self.assertEqual(v.find("g", "living"), "10")
+        self.assertIsNone(v.find("g", "general"))  # a text channel
+        v.update({"guild_id": "g", "user_id": "1", "channel_id": None}, now=1700)
+        self.assertEqual(v.busy("g", now=1800), [("10", "Living Room", ["milo"], 5)])
+        self.assertEqual(speakable("**hi** <@123> look https://x.y/z :wave:"), "hi look link")
+        self.assertEqual(spoken_intent("jarvis, leave the vc", "Jarvis"), "leave")
+        self.assertEqual(spoken_intent("hey jervis", "Jarvis"), "name")
+        self.assertIsNone(spoken_intent("jarvis what's the weather", "Jarvis"))
+
     def test_features_use_their_own_chains(self):
         from unittest import mock
         s = temp_store()

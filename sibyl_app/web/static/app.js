@@ -471,6 +471,17 @@ async function pageFeatures() {
         ${field("Never in these channels", "autonomy.deny", a.deny, { placeholder: "channel ids, comma separated" })}
       </div>
       ${toggle("Always answer the owner", "autonomy.owner_always", a.owner_always, "Its owner's pings and name always get an answer.")}`)}
+    ${card("clock", "Scheduled tasks", `
+      ${toggle("On", "features.schedule", f.schedule !== false, "It can set itself tasks for later (\"remind me tomorrow at 9\", \"check back on the build in an hour\"). At that time it wakes up in the same chat, sees \"Scheduled task: ...\" and does it. Tasks are kept through restarts, in the AI's time zone (quiet hours setting).")}`)}
+    ${card("zap", "Free will", `
+      ${toggle("On", "features.free_will", f.free_will, "Now and then it wakes up on its own, with nobody asking, in a chat where people were recently around. It may say something, use a tool, schedule something or join a voice channel where people are hanging out, or do nothing. Quiet hours, the channel lists and the unprompted messages a day above still count.")}
+      <div class="grid g2">
+        ${field("Wakes up every, at least (min)", "autonomy.free_min", a.free_min ?? 45, { type: "number", min: 5 })}
+        ${field("Wakes up every, at most (min)", "autonomy.free_max", a.free_max ?? 120, { type: "number", min: 5 })}
+      </div>`)}
+    ${card("mic", "Voice channels (Ember)", `
+      ${toggle("On", "features.voice", f.voice, "It sees who's in each voice channel and for how long, and can join one ([voice: join name]) when asked or, with free will, when people have been hanging out a while. In a call it talks with its voice: what it writes in the chat it joined from is read out. It leaves after a minute alone. Needs Node and the voice packages on this machine (npm install in voice/). Listening needs a speech-to-text server in Settings.")}
+      ${field("Counts as hanging out after (min)", "autonomy.vc_minutes", a.vc_minutes ?? 5, { type: "number", min: 0, hint: "People in a voice channel this long are shown to it as hanging out there." })}`)}
     ${card("pencil", "Edits its messages", `
       ${toggle("On", "features.edits", f.edits, "It can change the last message it sent in a chat, like a person fixing what they wrote. Typo fixing is under the AI's chat style.")}`)}
     ${card("chat", "Slang", `
@@ -858,6 +869,13 @@ async function pageSettings() {
       <div>${toggle("Check for updates", "updates.check", s["updates.check"], "Asks GitHub for the newest commit. Each bot DMs its owner once per new version.")}</div>
       ${field("Every (hours)", "updates.interval_hours", s["updates.interval_hours"], { type: "number", min: 1 })}
       ${field("Branch", "updates.branch", s["updates.branch"])}
+    </div></fieldset>
+    <fieldset><legend>${icon("mic")}Voice (Ember)</legend><div class="grid g2">
+      ${field("Voice", "voice.tts_voice", s["voice.tts_voice"], { hint: "A Read Aloud (Amazon Polly) voice name, like Amazon Australian English (Russell)." })}
+      <div>${toggle("Phone filter", "voice.phone_filter", s["voice.phone_filter"], "Pitched up, faster and louder, like the Jarvis on the phones.")}</div>
+      ${field("Speech-to-text server", "voice.transcribe_url", s["voice.transcribe_url"], { placeholder: "http://192.168.1.x:8000", hint: "A faster-whisper server with POST /transcribe. Empty: it only talks in voice, never listens. Speech stays in memory, only what's said to it (its name) is kept." })}
+      ${field("Leaves after alone (s)", "voice.alone_seconds", s["voice.alone_seconds"], { type: "number", min: 10 })}
+      ${field("Node binary", "voice.node", s["voice.node"], { placeholder: "/opt/node/bin/node", hint: "Empty: /opt/node/bin/node, else node on the PATH." })}
     </div></fieldset>
     <fieldset><legend>${icon("scroll")}Keeping data</legend><div class="grid g3">
       ${field("Logs (days)", "logs.keep_days", s["logs.keep_days"], { type: "number", min: 1 })}

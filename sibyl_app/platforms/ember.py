@@ -4,10 +4,11 @@ dynamic UI (buttons, polls, forms) under messages."""
 import asyncio
 import contextlib
 import json
+import random
 
 import aiohttp
 
-from .. import emojis
+from .. import autonomy, emojis, voice
 from .base import COMMANDS, Ctx, slash_arg
 from .gateway import Connection, GatewayBot, origin_of
 
@@ -37,6 +38,7 @@ class EmberBot(GatewayBot):
         self.runs = {}
         self._gateways = {}  # discovery url -> the gateway it really names (hosts that redirect share one)
         self._emojis_synced = False
+        self.calls = {}  # connection label -> voice.Call (one call per connection, Ember's rule)
 
     def _connect(self, key, discovery, dm_only=False):
         label = (origin_of(discovery) or discovery).split("://")[-1]
@@ -110,9 +112,136 @@ class EmberBot(GatewayBot):
         super().on_ready(conn)
         if not conn.dm_only:
             self.spawn(self._register(conn))
+            self.call_for(conn).gateway_up({"id": f"b:{conn.user.get('id')}", "username": conn.user.get("username") or self.row["name"]})
         elif not self._emojis_synced:  # Nookara's own API: its icons as the bot's personal emojis, once per start
             self._emojis_synced = True
             self.spawn(self.sync_emojis(conn))
+
+    # ---- voice channels ----
+    def call_for(self, conn):
+        call = self.calls.get(conn.label)
+        if call is None:
+            async def send_op(op, d, conn=conn):
+                if conn.ws is None:
+                    raise RuntimeError("not connected")
+                await conn.ws.send_json({"op": op, "d": d})
+            call = self.calls[conn.label] = voice.Call(conn.label, send_op, self.store.settings,
+                                                       lambda: self.ai.get("name") or self.row["name"], self.on_spoken)
+        return call
+
+    def on_dispatch(self, conn, name, d):
+        if not conn.dm_only:
+            self.call_for(conn).on_dispatch(name, d)
+
+    def on_gateway_down(self, conn):
+        call = self.calls.get(conn.label)
+        if call:
+            call.gateway_down()
+
+    def _call_of(self, turn):
+        conn = (turn.extra or {}).get("conn")
+        return self.calls.get(conn.label) if conn is not None and not conn.dm_only else None
+
+    def voice_hangouts(self, turn):
+        call = self._call_of(turn)
+        if not call or not turn.guild_id:
+            return []
+        least = float(autonomy.settings(self.ai).get("vc_minutes", 5))
+        return [(name, people, mins) for cid, name, people, mins in call.states.busy(turn.guild_id)
+                if mins >= least and not call.here(turn.guild_id, cid)]
+
+    def voice_prompt(self, turn):
+        call = self._call_of(turn)
+        if not call or not turn.guild_id:
+            return ""
+        busy = call.states.busy(turn.guild_id)
+        chans = call.states.channels.get(str(turn.guild_id), {})
+        if not chans:
+            return ""
+        if not voice.available(self.store.settings()):
+            return "\n[VOICE]: this server has voice channels, but voice isn't installed for you here (so you can't join them).\n"
+        rows = "\n".join(f"- {name}: {', '.join(people[:8])}{' +' + str(len(people) - 8) if len(people) > 8 else ''}"
+                         f" (there {mins} min){' <- you are here' if call.here(turn.guild_id, cid) else ''}"
+                         for cid, name, people, mins in busy) or "nobody is in voice right now"
+        where = ""
+        if call.active:
+            here = call.here(turn.guild_id, call.channel)
+            where = (f"you're in the voice channel {call.states.channel_name(call.guild, call.channel)}" +
+                     (" in this server; what you write in this chat is read out there too" if here and str(call.text_channel) == str(turn.channel_id)
+                      else " in this server" if here else " in another server") +
+                     (". you hear people who say your name there" if call.listening else "") + ". ")
+        return ("\n[VOICE]: this server's voice channels: " + ", ".join(chans.values()) + ". who's in voice now:\n" + rows + "\n" + where +
+                "[voice: join channel name] joins one (you talk there with your voice, and this chat is where you're linked to), "
+                "[voice: say text] says something out loud there, [voice: leave] leaves. join when people ask you to, or when a few people "
+                "have been hanging out in voice a while and you'd like to be there; don't join empty channels.\n")
+
+    async def voice_action(self, turn, value):
+        call = self._call_of(turn)
+        if not call or not turn.guild_id:
+            return "voice channels only work in Ember servers"
+        verb, _, rest = str(value or "").strip().partition(" ")
+        verb, rest = verb.lower(), rest.strip()
+        if verb in ("leave", "exit", "disconnect"):
+            if not call.active:
+                return "you weren't in a voice channel"
+            await call.leave()
+            return "left the voice channel"
+        if verb in ("say", "speak"):
+            if not call.active:
+                return "you're not in a voice channel"
+            return "said it out loud" if call.say(rest) else "nothing to say (or too much queued)"
+        if verb in ("join", "go", "hop"):
+            if not voice.available(self.store.settings()):
+                return "voice isn't installed here (voice/node_modules is missing)"
+            cid = call.states.find(turn.guild_id, rest or "")
+            if not cid and not rest:  # just "join": the busiest channel
+                busy = call.states.busy(turn.guild_id)
+                cid = busy[0][0] if busy else None
+            if not cid:
+                return f"there's no voice channel called {rest or '(none given)'}"
+            if call.here(turn.guild_id, cid):
+                return "already there"
+            try:
+                await call.join(turn.guild_id, cid, turn.channel_id, turn.scope)
+            except RuntimeError as e:
+                raise RuntimeError(voice.error_text(e)) from None
+            return f"joined {call.states.channel_name(turn.guild_id, cid)}"
+        return "write it as [voice: join name], [voice: say text] or [voice: leave]"
+
+    async def on_spoken(self, call, user, name, text):
+        """someone in its voice channel talked to it: answered out loud, in the linked chat's conversation"""
+        what = voice.spoken_intent(text, self.ai.get("name") or self.row["name"])
+        if what == "stop":
+            call.hush()
+            return
+        if what == "deaf":
+            call.listen(False)
+            call.say("okay, not listening")
+            return
+        if what == "leave":
+            await call.leave()
+            return
+        if what == "name":
+            call.say(random.choice(["yes?", "mm?", "what's up?"]))
+            return
+        t = self.wake_turn(call.text_scope, user, name, guild_id=call.guild, channel_id=call.text_channel)
+        if t is None:
+            return
+        t.text = f"(said out loud in voice) {text}"
+        t.extra["voice"] = True
+        self.log.info("[%s] %s in voice: %s", call.label, name, text[:100])
+        await self.answer_turn(t)
+
+    async def deliver(self, turn, reply, ctx=None):
+        call = self._call_of(turn)
+        if turn.extra.get("voice") and call and call.active:  # spoken to: answered out loud only
+            for m in reply.messages:
+                call.say(m)
+            return
+        await super().deliver(turn, reply, ctx)
+        if call and call.active and str(turn.channel_id) == str(call.text_channel) and str(turn.guild_id) == str(call.guild):
+            for m in reply.messages:  # its linked chat is read out in the call
+                call.say(m)
 
     async def _register(self, conn):
         names = list(COMMANDS.items()) + [(n, f"{n} ({self.row['name']})") for n in self.command_names() if n not in COMMANDS]
