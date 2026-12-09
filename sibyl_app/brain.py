@@ -84,6 +84,7 @@ class Steps:
                 async with self.bot.typing(self.turn):
                     await asyncio.sleep(style.typing_delay(st, m))
             await self.bot.send_text(self.turn, m)
+            self.bot.read_out(self.turn, m)  # (in its voice call too, where this chat is linked to one)
             self.spoken.append(m)
 
     async def start(self, label, kind=None):

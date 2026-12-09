@@ -58,7 +58,7 @@ def settings(ai):
         "owner_always": bool(c.get("owner_always", True)),
         "allow": ids(c.get("allow")), "deny": ids(c.get("deny")),
         "free_min": num("free_min", 45, 5, 1440), "free_max": num("free_max", 120, 5, 2880),
-        "vc_minutes": num("vc_minutes", 5, 0, 600),
+        "vc_minutes": num("vc_minutes", 5, 0, 600), "vc_chime_seconds": num("vc_chime_seconds", 45, 10, 3600),
     }
 
 

@@ -7,10 +7,12 @@ VOICE_SERVER_UPDATE / RTC dispatches come back the same way (on_dispatch).
 
 It speaks with Amazon Polly through Read Aloud, like the PBX Jarvis: each AI picks its voice, pitch, speed and boost (AI page,
 Voice; the defaults are the phone Jarvis). With voice.transcribe_url set it also listens: speech is cut per person in helper.js, sent to a faster-whisper server
-in memory only, and anything not meant for the AI (its name, or the person it's talking with going on) is dropped right there,
-never stored or logged."""
+in memory only. What's said to it (its name, or the person it's talking with going on) gets an answer. With chiming in on
+(feature voice_chime), the rest of the conversation is kept as a short rolling transcript, in memory only (never stored or
+logged, gone when it leaves), so it can follow along and now and then join in by itself (EmberBot.on_overheard decides)."""
 import asyncio
 import base64
+import collections
 import contextlib
 import io
 import json
@@ -319,6 +321,11 @@ class Call:
         self.on_spoken = on_spoken  # on_spoken(call, user, name, text): someone talked to it
         self.listening = False
         self.heard = None
+        self.on_overheard = None   # on_overheard(call): someone said something not meant for it (it may chime in)
+        self.overheard = collections.deque(maxlen=24)  # (monotonic time, name, text), in memory only
+        self.chiming = False
+        self.last_chime = 0.0      # monotonic: when it last joined in by itself
+        self.since_chime = 0       # lines heard since then
         self.said = ""
         self.quiet_at = 0.0
         self.partner, self.partner_until = None, 0.0
@@ -397,6 +404,8 @@ class Call:
         self.queue = asyncio.Queue(MAX_QUEUE)
         self.heard = asyncio.Queue(6)
         self.partner, self.said, self.quiet_at = None, "", 0.0
+        self.overheard.clear()
+        self.since_chime, self.last_chime = 0, time.monotonic()  # (not straight away after joining)
         self.speaker = asyncio.create_task(self._speak(self.queue))
         self.tasks = [asyncio.create_task(self._read(self.proc)), self.speaker, asyncio.create_task(self._understand(self.heard))]
         if self.user:
@@ -454,12 +463,35 @@ class Call:
                 text = await transcribe(pcm, url)
                 if not self.listening or (began < self.quiet_at + 1 and is_echo(text, self.said)):
                     continue
-                if not called(text, self.name()) and (user != self.partner or began > self.partner_until or _plain(text) in _NOISE):
+                if _plain(text) in _NOISE:
+                    continue
+                self.overheard.append((time.monotonic(), name, text))
+                self.since_chime += 1
+                if not called(text, self.name()) and (user != self.partner or began > self.partner_until):
+                    if self.on_overheard and not self.chiming:
+                        asyncio.create_task(self._chime())  # (it keeps listening while it thinks)
                     continue
                 self.partner, self.partner_until = user, time.monotonic() + 60
                 await self.on_spoken(self, user, name, text)
             except Exception as e:  # noqa: BLE001
                 log.error("[%s] couldn't understand someone: %s: %s", self.label, type(e).__name__, e)
+
+    async def _chime(self):
+        self.chiming = True
+        try:
+            await self.on_overheard(self)
+        except Exception as e:  # noqa: BLE001
+            log.error("[%s] chiming in failed: %s: %s", self.label, type(e).__name__, e)
+        finally:
+            self.chiming = False
+
+    def transcript(self, limit=16, within=600):
+        """the conversation it overheard lately, as lines (nothing older than `within` seconds)"""
+        now = time.monotonic()
+        return "\n".join(f"{n}: {t}" for at, n, t in list(self.overheard)[-limit:] if now - at <= within)
+
+    def busy_speaking(self):
+        return time.monotonic() < self.quiet_at or bool(self.queue and not self.queue.empty())
 
     # what the AI uses
     def listen(self, on):
@@ -523,6 +555,8 @@ class Call:
             await self._stop()
 
     async def _stop(self):
+        self.overheard.clear()
+        self.since_chime = 0
         self.guild = self.channel = self.text_channel = None
         self.text_scope = ""
         self.listening = False

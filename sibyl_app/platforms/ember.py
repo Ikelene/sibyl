@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import json
 import random
+import time
 
 import aiohttp
 
@@ -128,6 +129,7 @@ class EmberBot(GatewayBot):
             call = self.calls[conn.label] = voice.Call(conn.label, send_op, self.store.settings,
                                                        lambda: self.ai.get("name") or self.row["name"], self.on_spoken,
                                                        voice=lambda: self.ai.get("voice") or {})
+            call.on_overheard = self.on_overheard
         return call
 
     def on_dispatch(self, conn, name, d):
@@ -170,7 +172,9 @@ class EmberBot(GatewayBot):
             where = (f"you're in the voice channel {call.states.channel_name(call.guild, call.channel)}" +
                      (" in this server; what you write in this chat is read out there too" if here and str(call.text_channel) == str(turn.channel_id)
                       else " in this server" if here else " in another server") +
-                     (". you hear people who say your name there" if call.listening else "") + ". ")
+                     ((". you hear the call; people who say your name get an answer" +
+                       (", and now and then you join in by yourself" if self.ai["features"].get("voice_chime", True) else ""))
+                      if call.listening else "") + ". ")
         return ("\n[VOICE]: this server's voice channels: " + ", ".join(chans.values()) + ". who's in voice now:\n" + rows + "\n" + where +
                 "[voice: join channel name] joins one (you talk there with your voice, and this chat is where you're linked to), "
                 "[voice: say text] says something out loud there, [voice: leave] leaves. join when people ask you to, or when a few people "
@@ -228,10 +232,43 @@ class EmberBot(GatewayBot):
         t = self.wake_turn(call.text_scope, user, name, guild_id=call.guild, channel_id=call.text_channel)
         if t is None:
             return
-        t.text = f"(said out loud in voice) {text}"
+        before = "\n".join(call.transcript().splitlines()[:-1][-8:])  # (the line itself is the message)
+        t.text = f"(said out loud in voice, answer in one or two short spoken sentences) {text}" + \
+            (f"\n(what was said in the call just before:\n{before})" if before else "")
         t.extra["voice"] = True
         self.log.info("[%s] %s in voice: %s", call.label, name, text[:100])
         await self.answer_turn(t)
+
+    async def on_overheard(self, call):
+        """people in its voice channel talking among themselves: now and then it may join in by itself. Cheap checks first
+        (the switch, a cooldown, enough new talk, a chance from how chatty it is), then the model decides, [skip] mostly."""
+        f, cfg = self.ai["features"], autonomy.settings(self.ai)
+        if not f.get("voice_chime", True) or call.busy_speaking() or not call.text_scope:
+            return
+        now = time.monotonic()
+        if now - call.last_chime < float(cfg.get("vc_chime_seconds", 45)) or call.since_chime < 3:
+            return
+        if random.random() >= min(1.0, 0.15 + cfg["chatty"] / 100 * 0.6):  # chatty 40 -> about 4 in 10 lulls
+            return
+        await asyncio.sleep(1.2)  # let whoever's talking finish their sentence
+        if call.busy_speaking() or not call.active:
+            return
+        call.last_chime, call.since_chime = time.monotonic(), 0
+        t = self.wake_turn(call.text_scope, "", "(voice chat)", guild_id=call.guild, channel_id=call.text_channel)
+        if t is None:
+            return
+        name = self.ai.get("name") or self.row["name"]
+        t.text = (f"[voice chat] you're in the voice channel {call.states.channel_name(call.guild, call.channel)}. nobody is talking to "
+                  f"you right now; this is what people just said out loud (speech-to-text, so words can be wrong):\n{call.transcript()}\n"
+                  f"you may join in, like a friend in the call would: a reaction, an answer to something nobody knew, a joke, a short "
+                  f"comment. one or two short spoken sentences, no lists or links, don't say \"{name} here\" or that you were listening. "
+                  "only if you actually have something worth saying; most of the time write only [skip].")
+        t.extra["voice"] = True
+        t.extra["wake"] = "voice_chime"
+        t.extra["history_text"] = "(people were talking in voice)"
+        await self.answer_turn(t, wake=True)
+        if t.extra.get("woke_said"):
+            self.log.info("[%s] joined in on the voice chat", call.label)
 
     async def deliver(self, turn, reply, ctx=None):
         call = self._call_of(turn)
@@ -240,9 +277,13 @@ class EmberBot(GatewayBot):
                 call.say(m)
             return
         await super().deliver(turn, reply, ctx)
-        if call and call.active and str(turn.channel_id) == str(call.text_channel) and str(turn.guild_id) == str(call.guild):
-            for m in reply.messages:  # its linked chat is read out in the call
-                call.say(m)
+        for m in reply.messages:
+            self.read_out(turn, m)
+
+    def read_out(self, turn, text):
+        call = self._call_of(turn)
+        if call and call.active and not turn.extra.get("voice") and str(turn.channel_id) == str(call.text_channel)                 and str(turn.guild_id) == str(call.guild):
+            call.say(text)  # its linked chat is read out in the call
 
     async def _register(self, conn):
         names = list(COMMANDS.items()) + [(n, f"{n} ({self.row['name']})") for n in self.command_names() if n not in COMMANDS]

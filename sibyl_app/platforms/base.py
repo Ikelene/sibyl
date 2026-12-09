@@ -373,7 +373,8 @@ class BotBase:
         lock = self.locks.setdefault(turn.scope, asyncio.Lock())
         async with lock:  # one answer at a time per channel, so replies don't interleave
             try:
-                steps = Steps(self, turn) if ctx is None and self.ai["features"].get("verbose") else None
+                verbose = ctx is None and self.ai["features"].get("verbose") and not turn.extra.get("voice")  # (spoken to: answer out loud, no status lines)
+                steps = Steps(self, turn) if verbose else None
                 async with self.typing(turn):
                     reply = await self.brain.respond(turn, steps)
             except Exception as e:  # noqa: BLE001
@@ -573,6 +574,9 @@ class BotBase:
         if last is not None:
             t.extra = {k: v for k, v in last.extra.items() if k != "react"}
         return t
+
+    def read_out(self, turn, text):
+        """a message it just typed: also said out loud where that chat is linked to its voice call (Ember)"""
 
     def voice_hangouts(self, turn):
         """voice channels in turn's server where people have been for a while: [(channel name, [names], minutes)]"""

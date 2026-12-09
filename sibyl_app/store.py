@@ -135,6 +135,7 @@ AI_DEFAULTS = {
         "free_min": 45,        # free will: it wakes up on its own every free_min..free_max minutes and may do something
         "free_max": 120,
         "vc_minutes": 5,       # people in a voice channel this long count as "hanging out in voice" (free will may join them)
+        "vc_chime_seconds": 45,  # in a call: at least this long between joining in by itself
     },
     "images_chain": "",       # answers messages with pictures in them, a model that can see ('' = the main one)
     "history": 24,
@@ -177,6 +178,7 @@ AI_DEFAULTS = {
         "schedule": True,        # may set itself tasks for later ([schedule: tomorrow 9am | what]) and is woken up for them
         "free_will": False,      # wakes up on its own now and then (nobody asked) and may talk, use a tool, schedule or join voice
         "voice": False,          # Ember: sees who's in voice channels, can join ([voice: join name]) and talks/listens there
+        "voice_chime": True,     # in a call (with listening on): follows the conversation and now and then joins in by itself
     },
     "plugins": "",            # comma-separated plugin names from plugins/
     # how it sounds in Ember voice channels: Amazon Polly through Read Aloud, like the PBX Jarvis. The defaults ARE the phone

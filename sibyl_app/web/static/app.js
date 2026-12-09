@@ -510,7 +510,9 @@ async function pageFeatures() {
       </div>`)}
     ${card("mic", "Voice channels (Ember)", `
       ${toggle("On", "features.voice", f.voice, "It sees who's in each voice channel and for how long, and can join one ([voice: join name]) when asked or, with free will, when people have been hanging out a while. In a call it talks with its voice: what it writes in the chat it joined from is read out. It leaves after a minute alone. Needs Node and the voice packages on this machine (npm install in voice/). Listening needs a speech-to-text server in Settings.")}
-      ${field("Counts as hanging out after (min)", "autonomy.vc_minutes", a.vc_minutes ?? 5, { type: "number", min: 0, hint: "People in a voice channel this long are shown to it as hanging out there." })}`)}
+      ${field("Counts as hanging out after (min)", "autonomy.vc_minutes", a.vc_minutes ?? 5, { type: "number", min: 0, hint: "People in a voice channel this long are shown to it as hanging out there." })}
+      ${toggle("Joins in on its own", "features.voice_chime", f.voice_chime !== false, "With listening on (Settings, Voice), it follows the conversation in its call and now and then says something without being called, like a friend in the call. How often follows How chatty above. What people say is only held in memory while it's in the call, never saved or logged.")}
+      ${field("Between joining in, at least (s)", "autonomy.vc_chime_seconds", a.vc_chime_seconds ?? 45, { type: "number", min: 10 })}`)}
     ${card("pencil", "Edits its messages", `
       ${toggle("On", "features.edits", f.edits, "It can change the last message it sent in a chat, like a person fixing what they wrote. Typo fixing is under the AI's chat style.")}`)}
     ${card("heart", "Reactions", `

@@ -117,3 +117,34 @@ def test_clear_cache_wipes_one_chat():
     assert s.history(row["id"], "discord:1:2", 50) == [] and s.actions(row["id"], "discord:1:2") == []
     assert "discord:1:2" not in bot.autonomy.chats and "discord:1:2" not in bot.last_sent
     assert len(s.history(row["id"], "discord:1:3", 50)) == 1  # other chats keep theirs
+
+
+def test_in_a_call_it_follows_the_talk_and_may_join_in():
+    import asyncio
+    from unittest import mock
+    from sibyl_app import voice
+    spoken, overheard = [], []
+
+    async def on_spoken(call, user, name, text):
+        spoken.append((name, text))
+
+    async def on_overheard(call):
+        overheard.append(call.transcript())
+    call = voice.Call("x", mock.AsyncMock(), lambda: {"voice.transcribe_url": "http://stt"}, lambda: "Jarvis", on_spoken)
+    call.on_overheard = on_overheard
+    call.listening = True
+    said = iter(["did anyone watch the game", "yeah it was wild", "um", "jarvis who won the game"])
+
+    async def run():
+        q = asyncio.Queue()
+        for i, who in enumerate(["nat", "milo", "milo", "nat"]):
+            q.put_nowait((0.0, who, who, b"\0" * 32))
+        task = asyncio.create_task(call._understand(q))
+        with mock.patch("sibyl_app.voice.transcribe", mock.AsyncMock(side_effect=lambda pcm, url: next(said))):
+            for _ in range(50):
+                await asyncio.sleep(0.01)
+        task.cancel()
+    asyncio.run(run())
+    assert spoken == [("nat", "jarvis who won the game")]
+    assert len(overheard) >= 1 and "nat: did anyone watch the game" in overheard[0]
+    assert call.transcript().splitlines() == ["nat: did anyone watch the game", "milo: yeah it was wild", "nat: jarvis who won the game"]
