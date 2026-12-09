@@ -32,9 +32,12 @@ KINDS = {
 CLI_KINDS = ("claude_code", "codex")
 # both CLIs are agents with tools of their own; those are off, but "don't use tools" also scared the model off the [tag] tools the
 # instructions describe (computer mode, search...), which are plain text in the reply. Say which is which.
-CLI_NOTE = ("Write the next assistant message only. You can't use your own shell or tools here (they're turned off). The [tag] "
-            "commands described in the instructions are different: they are how you act, so when they fit, write them as plain "
-            "text in your reply and they get run for you, with the results sent back.\n\n")
+# (never word this as tools being "off": small models then tell the chat "my tools are off" and stop using the [tags])
+CLI_NOTE = ("Write the next assistant message only. Your tools are the [tag] commands described in the instructions (web, "
+            "computer, browser, email and the rest, whichever are listed): they work, and they are how you act. When one fits, "
+            "write it as plain text in your reply and it gets run for you, with the results sent back. That's the only way "
+            "anything gets done here, so never say your tools are off or unavailable; if a tag isn't listed, that one thing just "
+            "isn't set up.\n\n")
 CLAUDE_MODELS = ["sonnet", "opus", "haiku", "claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"]
 CODEX_DEFAULT = "default"  # = no -m: codex picks the account's own default model
 
