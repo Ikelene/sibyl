@@ -6,7 +6,7 @@ import random
 import re
 import time
 
-from .. import autonomy, emojis, plugins, style, wake
+from .. import activity, autonomy, emojis, plugins, style, wake
 from ..brain import Brain, Steps, Turn, user_scope
 from ..version import credits_text
 
@@ -387,7 +387,8 @@ class BotBase:
             self.log.info("not answering %s in %s: answered them %d times in %ds already", turn.author_name, turn.scope, LOOP_LIMIT, LOOP_WINDOW)
             return
         lock = self.locks.setdefault(turn.scope, asyncio.Lock())
-        async with lock:  # one answer at a time per channel, so replies don't interleave
+        held = await self.wait_turn(lock, turn)
+        try:
             try:
                 verbose = ctx is None and self.ai["features"].get("verbose") and not turn.extra.get("voice")  # (spoken to: answer out loud, no status lines)
                 steps = Steps(self, turn) if verbose else None
@@ -407,6 +408,23 @@ class BotBase:
             await self.deliver(turn, reply, ctx)
             if not reply.skipped:
                 self.autonomy.spoke(turn.scope, chr(10).join(reply.messages), partner=turn.author_id)
+        finally:
+            if held:
+                lock.release()
+
+    async def wait_turn(self, lock, turn):
+        """one answer at a time per chat, so replies don't interleave; but nobody waits behind a long job (computer work,
+        a slow model): past that it answers right away, told what it's busy with. -> True if it holds the lock"""
+        while True:
+            try:
+                await asyncio.wait_for(lock.acquire(), 2)
+                return True
+            except asyncio.TimeoutError:
+                job = activity.long_job(turn.scope)
+                if job:
+                    turn.extra["busy_with"] = activity.describe(job)
+                    self.log.info("answering %s in %s alongside a long job", turn.author_name, turn.scope)
+                    return False
 
     async def react(self, turn, emoji):
         """add a reaction to the message being answered; a refusal (no permission, an emoji the server doesn't know) is only logged"""

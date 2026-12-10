@@ -137,6 +137,12 @@ class Docker:
         except asyncio.TimeoutError:
             proc.kill()
             return 124, b"", b"timed out"
+        except asyncio.CancelledError:  # the run was stopped: don't leave the command going
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            raise
         return proc.returncode, out, err
 
 

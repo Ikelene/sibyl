@@ -343,6 +343,8 @@ class Brain:
     def feats(self, turn):
         """the features for this turn: the AI's own, minus everything but chatting where a server set chat-only mode"""
         f = dict(self.config["features"])
+        if (turn.extra or {}).get("busy_with"):
+            f["computer"] = False  # the long job has this chat's sandbox: this answer just talks
         chat_only = getattr(self.bot, "chat_only", None)
         if chat_only and chat_only(turn):
             for k in CHAT_ONLY_OFF:
@@ -745,8 +747,17 @@ class Brain:
         aid = activity.begin(bot.row["id"], bot.ai.get("name") or bot.row["name"], turn.scope, turn.author_name, turn.text,
                              (turn.extra or {}).get("wake") or "reply")
         turn.extra["_activity"] = aid
+        work = asyncio.ensure_future(self._respond(turn, steps))
+        activity.attach(aid, work)
         try:
-            out = await self._respond(turn, steps)
+            out = await work
+        except asyncio.CancelledError:
+            if work.cancelled() and activity.stopping(aid):  # stopped from the Activity page: say so, the rest goes on
+                activity.end(aid, failed=True, error="stopped from the Activity page")
+                log.info("stopped an answer for %s in %s from the Activity page", turn.author_name, turn.scope)
+                return Reply(messages=["ok, stopped that"])
+            activity.end(aid, failed=True, error="cancelled")
+            raise
         except BaseException as e:
             activity.end(aid, failed=True, error=str(e) or type(e).__name__)
             raise
@@ -762,6 +773,11 @@ class Brain:
         f = self.feats(turn)
         wants_gif = f.get("gifs") and self.gifs.available() and (gifs.asked(turn.text) or random.random() < float(f.get("gif_chance") or 0))
         system = await self.system_prompt(turn, wants_gif)
+        if turn.extra.get("busy_with"):
+            system += ("\n[BUSY]: you're in the middle of a longer job in this chat (" + turn.extra["busy_with"] + "). it keeps "
+                       "going in the background and you'll post its result when it's done. answer this new message normally and "
+                       "quickly. you can't start computer work here until that job finishes: if they ask for some, say you'll do it "
+                       "right after.\n")
         attached = turn.extra.get("files")  # (text, code and PDFs they sent, read for it; only their names go in the history)
         messages = self.history(turn) + [{"role": "user", "content": f"[{turn.author_name}]: {turn.text}" +
                                           (f"\n\nattached:\n{attached}" if attached else ""), "images": turn.images}]

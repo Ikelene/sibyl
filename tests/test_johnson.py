@@ -299,3 +299,42 @@ def test_the_activity_page_sees_answers_and_their_tool_steps():
     activity.step_done(aid, i, "ran ls", failed=True)
     activity.end(aid)
     assert activity.DONE[-1]["steps"][0]["state"] == "failed" and activity.DONE[-1]["steps"][0]["label"] == "ran ls"
+
+
+def test_a_long_job_doesnt_hold_up_the_chat_and_can_be_stopped():
+    import asyncio
+    from test_sibyl import FakeBot, StubRouter, temp_store
+    from sibyl_app import activity
+    from sibyl_app.brain import Turn
+
+    class SlowRouter(StubRouter):
+        async def ask(self, chain, system, messages, **kw):
+            if "build me a site" in str(messages[-1]["content"]):
+                await asyncio.sleep(30)
+            self.seen.append((system, messages))
+            return "on it bro", {"provider": "stub", "model": "m"}
+
+    async def go():
+        s = temp_store()
+        bot = FakeBot(s, SlowRouter([]))
+        sent = []
+        async def send_text(turn, text, *a, **kw):
+            sent.append((turn.author_name, text))
+        bot.send_text = send_text
+        mk = lambda who, text: Turn(bot=bot, scope="discord:1:2", text=text, author_id=who, author_name=who, guild_id="1", channel_id="2")  # noqa: E731
+        old = activity.LONG_AFTER
+        activity.LONG_AFTER = 0.5
+        try:
+            long = asyncio.ensure_future(bot.answer_turn(mk("nat", "build me a site")))
+            await asyncio.sleep(0.2)
+            await asyncio.wait_for(bot.answer_turn(mk("amp", "yo jarvis")), 10)   # not stuck behind the long one
+            assert any(w == "amp" for w, _ in sent), sent
+            assert "[BUSY]" in bot.router.seen[-1][0] and "build me a site" in bot.router.seen[-1][0]
+            job = next(j for j in activity.LIVE.values() if j["who"] == "nat")
+            assert activity.stop(job["id"])
+            await asyncio.wait_for(long, 5)
+            assert ("nat", "ok, stopped that") in sent, sent
+            assert activity.DONE[-1]["error"] == "stopped from the Activity page"
+        finally:
+            activity.LONG_AFTER = old
+    asyncio.run(go())

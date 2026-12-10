@@ -8,6 +8,8 @@ _ids = itertools.count(1)
 LIVE = {}                                 # id -> job
 DONE = collections.deque(maxlen=40)       # finished jobs, newest last
 MAX_STEPS = 60
+TASKS = {}                                # id -> the asyncio task doing the work (for Stop)
+LONG_AFTER = 40                           # seconds before an answer counts as a long job others needn't wait for
 
 
 def begin(bot_id, bot_name, scope, who="", text="", kind="reply"):
@@ -48,7 +50,45 @@ def step_done(aid, idx, label=None, failed=False):
         job["phase"] = "thinking"
 
 
+def attach(aid, task):
+    if aid in LIVE:
+        TASKS[aid] = task
+
+
+def stop(aid):
+    """stop a running answer (the Activity page's Stop) -> False if it's not running any more"""
+    job, task = LIVE.get(aid), TASKS.get(aid)
+    if not job or not task or task.done():
+        return False
+    job["stopping"] = True
+    job["phase"] = "stopping"
+    task.cancel()
+    return True
+
+
+def stopping(aid):
+    return bool((LIVE.get(aid) or {}).get("stopping"))
+
+
+def long_job(scope, now=None, exclude=None):
+    """a long answer running in this chat (computer work under way, or just slow) -> the job, or None"""
+    now = now or time.time()
+    for j in sorted(LIVE.values(), key=lambda j: j["started"]):
+        if j["scope"] == scope and j["id"] != exclude and ((j.get("computer") and j["steps"]) or now - j["started"] >= LONG_AFTER):
+            return j
+    return None
+
+
+def describe(job, now=None):
+    now = now or time.time()
+    last = next((s["label"] for s in reversed(job["steps"])), "")
+    return (f"for {job['who'] or 'someone'}" + (f" ({job['text'][:120]!r})" if job["text"] else "") +
+            f", started {int((now - job['started']) // 60)} min {int((now - job['started']) % 60)} s ago" +
+            (f", now on: {last}" if last else ""))
+
+
 def end(aid, failed=False, error=""):
+    TASKS.pop(aid, None)
     job = LIVE.pop(aid, None)
     if not job:
         return

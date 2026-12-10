@@ -820,7 +820,9 @@ async function pageActivity() {
       <span class="muted small mono">${dur((s.ended || now) - s.started)}</span></div>`;
   const job = (j, now) => `<div class="panel act-job"><header><h2>${icon(j.computer ? "cpu" : "sparkles")}${esc(j.bot || j.bot_name)}
         <span class="tag ${j.phase === "working" ? "amber" : "good"}">${esc(j.phase)}${j.round > 1 ? ` · round ${j.round}` : ""}</span>
-        ${j.computer ? '<span class="tag">computer on</span>' : ""}</h2><span class="muted small mono">${dur(now - j.started)}</span></header>
+        ${j.computer ? '<span class="tag">computer on</span>' : ""}</h2>
+        <div class="row" style="gap:10px"><span class="muted small mono">${dur(now - j.started)}</span>
+        ${j.stopping ? "" : `<button class="danger small" data-job="${j.id}">${icon("x")}Stop</button>`}</div></header>
       <div class="body"><div class="muted small">${esc(KIND_NAMES[j.kind] || j.kind)} in <span class="mono">${esc(j.scope)}</span>${j.who ? ` for <b>${esc(j.who)}</b>` : ""}</div>
         ${j.text ? `<div class="act-text">${esc(j.text)}</div>` : ""}
         <div class="small" style="margin:6px 0">${icon("layers")}<span class="mono">${esc(j.model || (j.chain ? `chain ${j.chain}` : "picking a model"))}</span></div>
@@ -850,6 +852,12 @@ async function pageActivity() {
           : `<div class="empty">${icon("scroll")}Nothing finished since Sibyl started.</div>`}</div></div>`;
   };
   $("#page").onclick = async (e) => {
+    const s = e.target.closest("[data-job]");
+    if (s) {
+      if (!confirm("Stop this answer? He'll just say he stopped, and anything it already did stays done.")) return;
+      try { await api("POST", "/api/activity/stop", { id: Number(s.dataset.job) }); toast("stopped"); } catch (err) { toast(err.message, true); }
+      return draw().catch(() => {});
+    }
     const b = e.target.closest("[data-stop]");
     if (!b || !confirm(`Stop the sandbox for ${b.dataset.stop}? Anything in it is lost.`)) return;
     try { await api("POST", "/api/activity/sandbox/stop", { scope: b.dataset.stop }); toast("sandbox stopped"); } catch (err) { toast(err.message, true); }

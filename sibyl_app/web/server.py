@@ -556,6 +556,17 @@ class App:
             "live": boxes, "max": int(box._n("computer.max_containers", 6)), "idle_minutes": box._n("computer.idle_minutes", 30),
             "max_hours": box._n("computer.max_hours", 4), "isolated_at": box.isolated_at, "now": now}))
 
+    async def stop_job(self, request):
+        body = await request.json()
+        try:
+            aid = int(body.get("id"))
+        except (TypeError, ValueError):
+            return web.json_response({"error": "which one?"}, status=400)
+        if not activity.stop(aid):
+            return web.json_response({"error": "it already finished"}, status=404)
+        log.info("answer %s stopped from the web page", aid)
+        return web.json_response({"ok": True})
+
     async def stop_sandbox(self, request):
         body = await request.json()
         scope = str(body.get("scope") or "")
@@ -650,6 +661,7 @@ async def serve(store, manager, router, updates, host, port):
     r.add_get("/api/overview", a.overview)
     r.add_get("/api/activity", a.activity)
     r.add_post("/api/activity/sandbox/stop", a.stop_sandbox)
+    r.add_post("/api/activity/stop", a.stop_job)
     r.add_post("/api/updates/check", a.check_updates)
     r.add_get("/api/bots", a.bots)
     r.add_post("/api/bots", a.create_bot)
