@@ -278,3 +278,24 @@ def test_it_leaves_other_peoples_pings_alone_and_goes_quiet_when_asked():
     assert not bot.autonomy.can_speak_unprompted("discord:1:2")
     assert 7100 < quiet_seconds("2h") < 7300 and quiet_seconds("") == autonomy.QUIET_DEFAULT
     assert quiet_seconds("forever") == autonomy.QUIET_MAX and 80000 < quiet_seconds("1 day") < 90000
+
+
+def test_the_activity_page_sees_answers_and_their_tool_steps():
+    import asyncio
+    from test_sibyl import FakeBot, StubRouter, temp_store
+    from sibyl_app import activity
+    from sibyl_app.brain import Turn
+    s = temp_store()
+    bot = FakeBot(s, StubRouter(["ok bro\n[quiet: 2h]"]))
+    t = Turn(bot=bot, scope="discord:1:2", text="be quiet jarvis", author_id="7", author_name="amp", guild_id="1", channel_id="2")
+    asyncio.run(bot.answer_turn(t))
+    assert not activity.LIVE
+    j = activity.DONE[-1]
+    assert j["who"] == "amp" and j["scope"] == "discord:1:2" and not j["failed"] and j["round"] == 1
+    assert j["steps"] and all(x["state"] == "done" for x in j["steps"])
+    aid = activity.begin(1, "x", "s")
+    i = activity.step(aid, "running ls", "run")
+    assert activity.snapshot()["live"][0]["phase"] == "working"
+    activity.step_done(aid, i, "ran ls", failed=True)
+    activity.end(aid)
+    assert activity.DONE[-1]["steps"][0]["state"] == "failed" and activity.DONE[-1]["steps"][0]["label"] == "ran ls"

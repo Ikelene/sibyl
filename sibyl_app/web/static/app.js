@@ -113,7 +113,7 @@ function gate(setup, local) {
 
 // ---- shell ----
 const NAV = [
-  ["", "Overview", "dashboard"], ["ai", "AI", "sparkles"], ["features", "Features", "zap"], ["bots", "Bots", "bot"], ["providers", "Providers", "server"], ["chains", "Models", "layers"],
+  ["", "Overview", "dashboard"], ["activity", "Activity", "activity"], ["ai", "AI", "sparkles"], ["features", "Features", "zap"], ["bots", "Bots", "bot"], ["providers", "Providers", "server"], ["chains", "Models", "layers"],
   null, ["memories", "Memories", "brain"], ["reports", "Reports", "flag"], ["logs", "Logs", "scroll"], ["settings", "Settings", "settings"],
 ];
 function shell() {
@@ -201,6 +201,7 @@ async function route() {
     else if (r === "memories") await pageMemories();
     else if (r === "reports") await pageReports(parts[1] || "open");
     else if (r === "logs") await pageLogs();
+    else if (r === "activity") await pageActivity();
     else if (r === "settings") await pageSettings();
     else location.hash = "#/";
   } catch (e) { if (e.message !== "signed out") $("#page").innerHTML = `<div class="panel"><div class="empty">${icon("alert")}${esc(e.message)}</div></div>`; }
@@ -808,6 +809,56 @@ async function pageReports(tab) {
 
 // ---- logs ----
 const logLine = (l) => `<div class="l ${esc(l.level)}"><span class="muted">${clock(l.ts)}</span><span class="lv">${esc(l.level)}</span><span class="src" title="${esc(l.source)}">${esc(l.source.replace(/^sibyl\./, ""))}</span><span class="msg">${esc(l.message)}</span></div>`;
+// ---- activity: what it's doing right now (even with show-its-work off) and its sandboxes ----
+const dur = (s) => { s = Math.max(0, Math.round(s)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor(s % 3600 / 60)}m`; };
+const KIND_NAMES = { reply: "reply", schedule: "scheduled task", free_will: "free will", voice_chime: "chiming in (voice)", voice_idle: "voice idle check" };
+async function pageActivity() {
+  topbar("Activity", "What it's doing right now, and its sandboxes. Updates on its own.", "");
+  $("#page").innerHTML = `<div id="act"></div>`;
+  const stepRow = (s, now) => `<div class="act-step ${s.state}">${s.state === "running" ? icon("spin") : s.state === "failed" ? icon("x") : icon("check")}
+      <span class="${s.state === "running" ? "" : "muted"}">${esc(s.label)}</span>
+      <span class="muted small mono">${dur((s.ended || now) - s.started)}</span></div>`;
+  const job = (j, now) => `<div class="panel act-job"><header><h2>${icon(j.computer ? "cpu" : "sparkles")}${esc(j.bot || j.bot_name)}
+        <span class="tag ${j.phase === "working" ? "amber" : "good"}">${esc(j.phase)}${j.round > 1 ? ` · round ${j.round}` : ""}</span>
+        ${j.computer ? '<span class="tag">computer on</span>' : ""}</h2><span class="muted small mono">${dur(now - j.started)}</span></header>
+      <div class="body"><div class="muted small">${esc(KIND_NAMES[j.kind] || j.kind)} in <span class="mono">${esc(j.scope)}</span>${j.who ? ` for <b>${esc(j.who)}</b>` : ""}</div>
+        ${j.text ? `<div class="act-text">${esc(j.text)}</div>` : ""}
+        <div class="small" style="margin:6px 0">${icon("layers")}<span class="mono">${esc(j.model || (j.chain ? `chain ${j.chain}` : "picking a model"))}</span></div>
+        ${j.steps.length ? `<div class="act-steps">${j.steps.map((s) => stepRow(s, now)).join("")}</div>` : `<div class="muted small">no tools used yet</div>`}</div></div>`;
+  const draw = async () => {
+    const a = await api("GET", "/api/activity");
+    const now = a.now, sb = a.sandbox;
+    $("#act").innerHTML = `
+      <h3 class="act-h">${icon("activity")}Working on now</h3>
+      ${a.live.length ? a.live.map((j) => job(j, now)).join("") : `<div class="panel"><div class="empty">${icon("check")}Idle. Nothing being worked on right now.</div></div>`}
+      <div class="panel" style="margin-top:16px"><header><h2>${icon("box")}Sandboxes <span class="muted small">${sb.live.length} of ${sb.max} running</span></h2>
+          <span class="muted small">${sb.isolated_at ? `isolation checked ${ago(sb.isolated_at)}` : "isolation not checked yet"} · idle ones stop after ${sb.idle_minutes}m, all after ${sb.max_hours}h</span></header>
+        <div class="body flush">${sb.live.length ? `<table><thead><tr><th>Chat</th><th>Container</th><th>Status</th><th>Up</th><th>Last used</th><th>Repos / sites</th><th></th></tr></thead><tbody>${sb.live.map((s) => `
+          <tr><td class="mono small">${esc(s.scope)}</td><td class="mono small">${esc(s.name)}</td>
+            <td>${s.busy ? '<span class="tag amber">running a command</span>' : '<span class="tag good">idle</span>'}</td>
+            <td class="mono small">${dur(now - s.born)}</td><td class="small">${ago(s.used)}</td>
+            <td class="small">${[...s.repos, ...s.sites].map((x) => `<span class="mono">${esc(x)}</span>`).join("<br>") || '<span class="muted">none</span>'}</td>
+            <td style="text-align:right"><button class="danger small" data-stop="${esc(s.scope)}">${icon("x")}Stop</button></td></tr>`).join("")}</tbody></table>`
+          : `<div class="empty">${icon("box")}No sandboxes running.</div>`}</div></div>
+      <div class="panel" style="margin-top:16px"><header><h2>${icon("scroll")}Recently finished</h2></header>
+        <div class="body flush">${a.recent.length ? `<table><thead><tr><th>When</th><th>Bot</th><th>What</th><th>Model</th><th>Tools</th><th>Took</th></tr></thead><tbody>${a.recent.map((j) => `
+          <tr><td class="small">${ago(j.ended)}</td><td><b>${esc(j.bot || j.bot_name)}</b></td>
+            <td class="small">${esc(KIND_NAMES[j.kind] || j.kind)}${j.who ? ` for ${esc(j.who)}` : ""}<div class="muted small mono">${esc(j.scope)}</div>${j.failed ? `<div class="small" style="color:var(--bad)">${esc(j.error || "failed")}</div>` : ""}</td>
+            <td class="mono small">${esc(j.model || "-")}</td>
+            <td class="small">${j.steps.length ? j.steps.map((s) => `<div class="${s.state === "failed" ? "" : "muted"}" ${s.state === "failed" ? 'style="color:var(--bad)"' : ""}>${esc(s.label)}</div>`).join("") : '<span class="muted">none</span>'}</td>
+            <td class="mono small">${dur(j.ended - j.started)}</td></tr>`).join("")}</tbody></table>`
+          : `<div class="empty">${icon("scroll")}Nothing finished since Sibyl started.</div>`}</div></div>`;
+  };
+  $("#page").onclick = async (e) => {
+    const b = e.target.closest("[data-stop]");
+    if (!b || !confirm(`Stop the sandbox for ${b.dataset.stop}? Anything in it is lost.`)) return;
+    try { await api("POST", "/api/activity/sandbox/stop", { scope: b.dataset.stop }); toast("sandbox stopped"); } catch (err) { toast(err.message, true); }
+    draw().catch(() => {});
+  };
+  await draw();
+  timers.push(setInterval(() => draw().catch(() => {}), 1500));
+}
+
 async function pageLogs() {
   topbar("Logs", "Live. New lines show up on their own.", `<button id="pause">${icon("pause")}Pause</button>`);
   const bots = await api("GET", "/api/bots");

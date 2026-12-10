@@ -19,7 +19,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .. import CREATOR, NAME, REPO_URL, plugins, slang, voice
+from .. import CREATOR, NAME, REPO_URL, activity, plugins, slang, voice
 from ..brain import Turn
 from ..manager import PLATFORMS
 from ..providers import KINDS, Provider, mask
@@ -535,6 +535,37 @@ class App:
         self.store.unblock_user(str(b.get("platform") or ""), str(b.get("user_id") or ""))
         return web.json_response({"ok": True})
 
+    # ---- activity: what it's doing right now, and its sandboxes ----
+    def _sandbox(self):
+        from ..brain import sandbox_for
+        return sandbox_for(self.store)
+
+    async def activity(self, request):
+        box, now = self._sandbox(), time.time()
+        boxes = []
+        for scope, s in sorted(box.live.items(), key=lambda kv: -kv[1]["used"]):
+            lock = box.locks.get(scope)
+            boxes.append({"scope": scope, "name": s["name"], "born": s["born"], "used": s["used"],
+                          "busy": bool(lock and lock.locked()), "repos": sorted(s.get("repos") or {}),
+                          "sites": sorted(s.get("sites") or {})})
+        names = {b["id"]: b["name"] for b in self.store.bots()}
+        snap = activity.snapshot()
+        for j in snap["live"] + snap["recent"]:
+            j["bot_name"] = names.get(j["bot_id"], "")
+        return web.json_response(dict(snap, sandbox={
+            "live": boxes, "max": int(box._n("computer.max_containers", 6)), "idle_minutes": box._n("computer.idle_minutes", 30),
+            "max_hours": box._n("computer.max_hours", 4), "isolated_at": box.isolated_at, "now": now}))
+
+    async def stop_sandbox(self, request):
+        body = await request.json()
+        scope = str(body.get("scope") or "")
+        box = self._sandbox()
+        if scope not in box.live:
+            return web.json_response({"error": "that sandbox is already gone"}, status=404)
+        await box.remove(scope)
+        log.info("sandbox for %s stopped from the web page", scope)
+        return web.json_response({"ok": True})
+
     # ---- logs ----
     async def logs(self, request):
         q = request.query
@@ -617,6 +648,8 @@ async def serve(store, manager, router, updates, host, port):
     r.add_route("*", "/api/remote", a.remote)
     r.add_get("/api/meta", a.meta)
     r.add_get("/api/overview", a.overview)
+    r.add_get("/api/activity", a.activity)
+    r.add_post("/api/activity/sandbox/stop", a.stop_sandbox)
     r.add_post("/api/updates/check", a.check_updates)
     r.add_get("/api/bots", a.bots)
     r.add_post("/api/bots", a.create_bot)

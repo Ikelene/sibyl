@@ -272,3 +272,17 @@ body:has(.unsaved.on) #toasts { bottom: 90px; }
 }
 .sublogo { position: relative; display: inline-grid; place-items: center; }
 .sublogo svg.badge { position: absolute; right: -6px; bottom: -6px; width: 12px; height: 12px; padding: 1px; background: #10261A; color: #fff; stroke-width: 3; }
+
+/* activity page */
+.act-h { display: flex; align-items: center; gap: 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--bone-3); margin: 0 0 10px; }
+.act-job { margin-bottom: 12px; }
+.act-job h2 .tag { margin-left: 8px; }
+.act-text { margin-top: 6px; padding: 6px 10px; border-left: 3px solid var(--line-2); white-space: pre-wrap; word-break: break-word; }
+.act-steps { display: grid; gap: 4px; font-size: 13px; }
+.act-step { display: flex; align-items: center; gap: 8px; }
+.act-step svg { width: 14px; height: 14px; flex: none; }
+.act-step.running svg { animation: act-spin 1s linear infinite; color: var(--warn); }
+.act-step.done svg { color: var(--good); }
+.act-step.failed svg { color: var(--bad); }
+.act-step .mono { margin-left: auto; }
+@keyframes act-spin { to { transform: rotate(360deg); } }

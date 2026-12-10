@@ -8,7 +8,7 @@ import time
 import re
 from dataclasses import dataclass, field
 
-from . import CREATOR, NAME, REPO_URL, autonomy, computer, forge, plugins, privacy, slang, style, tools, wake
+from . import CREATOR, NAME, REPO_URL, activity, autonomy, computer, forge, plugins, privacy, slang, style, tools, wake
 from .tools import email as mail
 from .tools import gifs, ui, web
 
@@ -164,10 +164,12 @@ class _Recorder:
         await self.inner.say(text)
 
     async def start(self, label, kind=None):
-        return (await self.inner.start(label, kind), kind)
+        idx = activity.step(self.turn.extra.get("_activity"), label, kind)
+        return (await self.inner.start(label, kind), kind, idx)
 
     async def done(self, handle, label, failed=False):
-        inner, kind = handle if isinstance(handle, tuple) else (handle, None)
+        inner, kind, idx = handle if isinstance(handle, tuple) else (handle, None, None)
+        activity.step_done(self.turn.extra.get("_activity"), idx, label, failed)
         await (self.inner.done(inner, label, failed=True) if failed else self.inner.done(inner, label))
         try:
             box = ""
@@ -738,6 +740,20 @@ class Brain:
 
     # ---- the whole thing ----
     async def respond(self, turn, steps=None):
+        """the answer to one message, shown live on the Activity page while it's worked on"""
+        bot = self.bot
+        aid = activity.begin(bot.row["id"], bot.ai.get("name") or bot.row["name"], turn.scope, turn.author_name, turn.text,
+                             (turn.extra or {}).get("wake") or "reply")
+        turn.extra["_activity"] = aid
+        try:
+            out = await self._respond(turn, steps)
+        except BaseException as e:
+            activity.end(aid, failed=True, error=str(e) or type(e).__name__)
+            raise
+        activity.end(aid)
+        return out
+
+    async def _respond(self, turn, steps=None):
         """the answer to one message. With `steps` (show its work), text and tool status lines go out while it works,
         and the Reply only carries what's left to send: the UI and the GIF."""
         verbose = steps is not None
@@ -767,7 +783,9 @@ class Brain:
             log.warning("couldn't look up the address to hide: %s", e)
         hide = self.store.get("privacy.redact") or ""
         for n in range(rounds + 1):
+            activity.update(turn.extra.get("_activity"), phase="thinking", chain=chain, round=n + 1, computer=computing)
             raw, reply.meta = await self.router.ask(chain, system, messages, bot_id=self.bot.row["id"], is_owner=turn.is_owner)
+            activity.update(turn.extra.get("_activity"), model=f"{reply.meta.get('provider', '')} / {reply.meta.get('model', '')}")
             raw = privacy.clean(raw, hide)  # nothing it says can carry the owner's address, however it got it
             found = tools.find(raw)
             reading = self.inbox_ok(turn)
