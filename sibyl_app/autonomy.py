@@ -246,7 +246,9 @@ class Autonomy:
         direct = mentioned or replied
         if turn.is_dm:
             return Decision("reply")
-        if turn.is_owner and cfg["owner_always"] and (direct or named):
+        if direct:
+            return Decision("reply")  # a ping or a reply to it always gets words back, never just an emoji or silence
+        if turn.is_owner and cfg["owner_always"] and named:
             return Decision("reply")  # her owner is never left on read
         followup = self.followup(turn.scope, now)
         partner = followup and (self.chats.get(turn.scope) or {}).get("partner") == str(turn.author_id)

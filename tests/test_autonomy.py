@@ -89,10 +89,15 @@ class GateTests(unittest.TestCase):
 
     def test_others_can_be_ignored_or_reacted_to(self):
         bot, r = make(['{"action": "ignore"}', '{"action": "react", "emoji": "😂"}', "garbage"])
-        g = lambda: run(bot.autonomy.gate(turn(bot), True, False, False, rng=ALWAYS))  # noqa: E731
+        g = lambda: run(bot.autonomy.gate(turn(bot), False, False, True, rng=ALWAYS))  # noqa: E731  (just his name)
         self.assertIsNone(g())
         self.assertEqual(g(), Decision("react", "😂"))
         self.assertIsNone(g())  # garbage from the model means ignore
+        # a ping or a reply is never left on read or with only an emoji, and costs no decision call
+        seen = len(r.seen)
+        self.assertEqual(run(bot.autonomy.gate(turn(bot), True, False, False, rng=ALWAYS)), Decision("reply"))
+        self.assertEqual(run(bot.autonomy.gate(turn(bot), False, True, False, rng=ALWAYS)), Decision("reply"))
+        self.assertEqual(len(r.seen), seen)
 
     def test_dm_always_answers_and_unaddressed_goes_through_dice(self):
         bot, r = make([])
