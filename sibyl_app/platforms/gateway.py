@@ -144,7 +144,16 @@ class Connection:
                     await ws.send_json({"op": 1, "d": None})
             hb = asyncio.create_task(beat())
             try:
-                async for msg in ws:
+                while True:
+                    # a socket can die without closing (the server or the network between dropped it): then nothing comes
+                    # in, not even heartbeat acks, and it would wait forever. Silence past two beats = dead, so reconnect.
+                    try:
+                        msg = await asyncio.wait_for(ws.receive(), interval * 2 + 15)
+                    except asyncio.TimeoutError:
+                        self.log.warning("[%s] gateway went silent; reconnecting", self.label)
+                        break
+                    if msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING):
+                        break
                     if msg.type != aiohttp.WSMsgType.TEXT:
                         if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
                             break
