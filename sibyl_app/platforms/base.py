@@ -399,8 +399,11 @@ class BotBase:
                 msg = "my brain isn't answering right now, try again in a bit" if "chain" in str(e) else "something went wrong on my side"
                 if ctx:
                     await ctx.answer(msg, ephemeral=True)
-                else:
-                    await self.send_text(turn, msg)
+                elif not wake:  # (nobody asked for a wake turn: no one to apologise to, and it may be a channel it can't post in)
+                    try:
+                        await self.send_text(turn, msg)
+                    except Exception as e2:  # noqa: BLE001
+                        self.log.info("couldn't say that answering failed either: %s", e2)
                 return
             meta = reply.meta or {}
             self.log.info("answered %s in %s with %s / %s%s", turn.author_name, turn.scope, meta.get("provider"), meta.get("model"),
