@@ -829,6 +829,38 @@ class ChannelRulesTests(unittest.TestCase):
         self.run_cmd("unblock <#13>")
         self.assertTrue(allows("13"))
 
+    def test_split_commands(self):
+        allows = lambda ch: self.bot.server_allows(self.turn(ch))  # noqa: E731
+
+        def cmd(name, args="", channel="10", can=True):
+            async def answer(text, ephemeral=False):
+                self.out.append(text)
+            asyncio.run(self.bot.command(self.Ctx(self.turn(channel), can, answer), name, args))
+            return self.out[-1]
+        cmd("block-channel")                                    # blacklists where it's typed
+        self.assertFalse(allows("10"))
+        cmd("block-channel", "<#11>", channel="12")
+        self.assertFalse(allows("11"))
+        self.assertTrue(allows("12"))
+        cmd("unblock-channel", "<#11>")
+        self.assertTrue(allows("11"))
+        cmd("only-channel", channel="20")
+        self.assertTrue(allows("20"))
+        self.assertFalse(allows("21"))
+        cmd("reset-channels")
+        self.assertTrue(allows("10") and allows("21"))
+        self.assertIn("Manage Server", cmd("block-channel", can=False))
+        self.assertTrue(allows("10"))
+        cmd("chat-only")
+        self.assertTrue(self.bot.chat_only(self.turn("10")))
+        self.assertFalse(self.bot.chat_only(self.turn("11")))
+        cmd("chat-only", "server", channel="11")
+        self.assertTrue(self.bot.chat_only(self.turn("12")))
+        cmd("full-tools", "server")
+        self.assertFalse(self.bot.chat_only(self.turn("12")))
+        cmd("full-tools")
+        self.assertFalse(self.bot.chat_only(self.turn("10")))
+
     def test_only_managers_change_it(self):
         reply = self.run_cmd("lock", can=False)
         self.assertIn("Manage Server", reply)

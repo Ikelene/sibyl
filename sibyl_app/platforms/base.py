@@ -28,9 +28,19 @@ COMMANDS = {
     "forget": "make the bot forget something about you",
     "memories": "what the bot remembers about you",
     "ping": "is the bot alive",
-    "channels": "where i may talk in this server (managers: lock, allow, block, unblock, reset)",
-    "mode": "chat-only or full here (managers: chat, full, add 'server' for the whole server)",
+    "channels": "where i may talk in this server",
+    "block-channel": "managers: i never talk in a channel (blacklist it)",
+    "unblock-channel": "managers: let me talk in a blocked channel again",
+    "only-channel": "managers: i only talk in the channels you add this way (whitelist)",
+    "reset-channels": "managers: clear every block and whitelist, i can talk everywhere again",
+    "mode": "is this channel chat-only or full (all my tools)",
+    "chat-only": "managers: no tools here, just talking",
+    "full-tools": "managers: all my tools here again",
 }
+
+# the split commands -> the word they mean for the channels / mode command underneath
+CHANNEL_WORDS = {"block-channel": "block", "unblock-channel": "unblock", "only-channel": "allow", "reset-channels": "reset"}
+MODE_WORDS = {"chat-only": "chat", "full-tools": "full"}
 
 # What each command's slash option is: (description, required). Not listed = the command takes nothing.
 # Plugin commands get an optional one, since Sibyl can't know what they read.
@@ -39,8 +49,12 @@ ARGS = {
     "model": ("chain to switch to (empty: show them)", False),
     "remember": ("what to remember", True),
     "forget": ("what to forget", True),
-    "channels": ("lock | allow #ch | block #ch | unblock #ch | reset (empty: show)", False),
-    "mode": ("chat | full | reset, then 'server' for the whole server (empty: show)", False),
+    "block-channel": ("#channel (empty: this one)", False),
+    "unblock-channel": ("#channel (empty: this one)", False),
+    "only-channel": ("#channel (empty: this one)", False),
+    "mode": ("reset: follow the server's mode again (empty: show)", False),
+    "chat-only": ("server: the whole server (empty: this channel)", False),
+    "full-tools": ("server: the whole server (empty: this channel)", False),
     "quiet": ("how long, like 2h, tonight or 1 day; off to end it (empty: 2 hours)", False),
 }
 
@@ -159,8 +173,8 @@ class BotBase:
         word = word.lower()
         if not word or word in ("show", "list"):
             p = self.config.get("prefix") or ""
-            await ctx.answer(self.rules_text(rules) + f"\nmanagers: `{p}channels lock` (only here), `{p}channels allow #ch`, "
-                             f"`{p}channels block #ch`, `{p}channels unblock #ch`, `{p}channels reset`.", ephemeral=True)
+            await ctx.answer(self.rules_text(rules) + f"\nmanagers: `{p}block-channel #ch`, `{p}unblock-channel #ch`, "
+                             f"`{p}only-channel #ch`, `{p}reset-channels`.", ephemeral=True)
             return
         if not ctx.can_manage:
             await ctx.answer("only people with Manage Server (and my owner) can change where i talk", ephemeral=True)
@@ -221,8 +235,8 @@ class BotBase:
             return f"here i'm {what}" + (f", set for this {w}" if w else "") + "."
         if not word:
             p = self.config.get("prefix") or ""
-            await ctx.answer(describe() + f"\nmanagers: `{p}mode chat` / `{p}mode full` for this channel, add `server` for the whole "
-                             f"server (`{p}mode chat server`), `{p}mode reset` to follow the server again.", ephemeral=True)
+            await ctx.answer(describe() + f"\nmanagers: `{p}chat-only` / `{p}full-tools` for this channel, add `server` for the whole "
+                             f"server (`{p}chat-only server`), `{p}mode reset` to follow the server again.", ephemeral=True)
             return
         if not ctx.can_manage:
             await ctx.answer("only people with Manage Server (and my owner) can change my mode", ephemeral=True)
@@ -294,8 +308,12 @@ class BotBase:
             await ctx.answer("pong")
         elif name == "channels":
             await self.channels_command(ctx, args)
+        elif name in CHANNEL_WORDS:
+            await self.channels_command(ctx, f"{CHANNEL_WORDS[name]} {args}".strip())
         elif name == "mode":
             await self.mode_command(ctx, args)
+        elif name in MODE_WORDS:
+            await self.mode_command(ctx, f"{MODE_WORDS[name]} {args}".strip())
         elif name == "ask":
             if not args:
                 await ctx.answer("ask me what?", ephemeral=True)
