@@ -269,7 +269,8 @@ class BotBase:
         return mode == "chance" and random.random() < float(self.config.get("reply_chance") or 0)
 
     def named(self, text):
-        words = str(text or "").lower().replace(",", " ").replace("?", " ").replace("!", " ").split()
+        # words, not whitespace chunks: "Jarvis.", "jarvis:", "(jarvis)", "jarvis's" and "@jarvis" all count
+        words = set(re.findall(r"[^\W_]+", str(text or "").lower()))
         names = {str(self.ai.get("name") or ""), self.row["name"]} | set(str(self.ai.get("nicknames") or "").split(","))
         return any(len(n) > 2 and n in words for n in (x.lower().strip() for x in names))
 

@@ -856,6 +856,10 @@ class Brain:
             reply.skipped = True
             reply.notes.append("chose not to answer")
             notes = [n for n in notes if not n.startswith("hosted at")]
+        if (not skip and not reply.gif and wants_gif and gif_tag is None and f.get("gifs") and self.gifs.available()
+                and not gifs.asked(turn.text) and text.strip()):
+            # the roll came up but the model forgot the [gif: ...] tag (small models often do): pick one from what it said
+            reply.gif = await self.gifs.find(" ".join(text.split()[:8])) or ""
         if verbose:
             await steps.say("\n".join(notes))
             reply.messages = []  # all said already; the UI and GIF still go out from deliver

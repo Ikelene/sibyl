@@ -243,7 +243,7 @@ class Autonomy:
         if (bot.config.get("reply_mode") or "mention") == "off":
             return None
         self.seen(turn, now)
-        direct = mentioned or replied
+        direct = mentioned or replied or named  # saying its name is talking to it: always answered, like a ping
         if turn.is_dm:
             return Decision("reply")
         if direct:
@@ -281,6 +281,8 @@ class Autonomy:
         system = (f"You are {name}, deciding whether to join a chat conversation. Persona:\n{persona}\n\n"
                   f"Why you're asked: {why}. Join in only when you'd really add something, like a person in a group chat: answer questions "
                   "meant for you, react with an emoji to something funny or sweet, stay quiet when it's not your business or you'd interrupt. "
+                  "if the newest message is between other people (aimed at someone else, or a question for another person) and doesn't use "
+                  "your name, choose ignore, even if you were just talking. "
                   "something aimed at you by name (a threat, a jab, teasing, a dare) always gets a reply, not just an emoji. "
                   'Answer with JSON only: {"action": "reply" | "react" | "both" | "ignore", "emoji": "one emoji, for react or both"}. '
                   "react = just an emoji on the message, both = an emoji and a reply.")
@@ -342,7 +344,7 @@ class Autonomy:
                   "short and natural, don't greet everyone or announce yourself. If you have nothing worth saying, answer exactly SKIP.\n"
                   + style.prompt(bot.ai["style"]))
         user = f"Recent chat:\n{self.transcript(scope)}\n\nSay something, or SKIP."
-        text, _ = await bot.router.ask(bot.brain.chain_for(scope) if not bot.ai.get("autonomy_chain") else bot.ai["autonomy_chain"],
+        text, _ = await bot.router.ask(bot.brain.chain_for(scope),  # (his own voice: the decision chain only decides)
                                        system, [{"role": "user", "content": user}], bot_id=bot.row["id"], timeout=60)
         text = re.sub(r"\[[^\]\n]*\]", "", str(text or "")).strip()
         if not text or text.upper().startswith("SKIP"):
