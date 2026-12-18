@@ -487,6 +487,7 @@ async function pageFeatures() {
       ${model("computer", "Drives the computer once it starts using it. A strong model works best here, like a Claude subscription provider. Same as chat: the chat model does it all.")}`)}
     ${card("sparkles", "Act on his own", `
       ${toggle("On", "features.autonomy", f.autonomy, "It chooses for itself: a ping is no longer forced. It can answer its name, a follow-up or anything it finds worth a word, react instead of replying, ignore a message, or speak up after a quiet while. Cheap checks run first, and only likely messages go to the model below.")}
+      ${toggle("Hear other bots", "features.other_bots", f.other_bots, "Other bots' messages reach it like a person's, but only as something it may choose to answer (never forced, never commands), and at most two answers in a row without a person writing.")}
       ${model("autonomy", "Decides whether to answer, react or stay quiet, on many messages. Pick a cheap, fast model.")}
       <div class="grid g2">
         ${field("How chatty (0-100)", "autonomy.chatty", a.chatty, { type: "number", min: 0, max: 100, hint: "Scales how often it takes an interest in things nobody said to it. 0 = only when addressed." })}

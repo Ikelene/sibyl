@@ -411,7 +411,10 @@ class NookaraBot(BotBase):
     async def on_channel_message(self, inst, r):
         author = r.get("author") or {}
         me = str((inst.user or {}).get("id") or "")
-        if author.get("bot") or author.get("webhook") or str(author.get("id")) == me:
+        from_bot = bool(author.get("bot"))
+        if author.get("webhook") or str(author.get("id")) == me:
+            return
+        if from_bot and (not self.hears_bots() or str(author.get("username") or "").lower() == self.user_name.lower()):
             return
         cid = str(r.get("channel") or "")
         sid, server = inst.server_of(cid)
@@ -430,6 +433,8 @@ class NookaraBot(BotBase):
         t = self._turn(f"nookara:{inst.name}:{sid}:{cid}", clean or "(no words)", username, author.get("display_name") or username,
                        guild_id=sid, channel_id=cid, extra={"inst": inst, "sid": sid, "data": r})
         t.owner_space = self.is_owner_name(username)
+        if from_bot:
+            self.mark_bot(t)
         items = []
         for a in r.get("attachments") or []:
             if not a.get("url"):

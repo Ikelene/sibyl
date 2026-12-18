@@ -21,6 +21,8 @@ log = logging.getLogger("sibyl.autonomy")
 
 DIRECT, NAMED, FOLLOWUP, SAMPLE = "direct", "named", "followup", "sample"
 ACTIONS = ("reply", "react", "both", "ignore")
+BOT_RUN = 2           # answers to other bots in a row (no person writing in between) before it stops
+BOT_RUN_RESET = 1800  # ...and that count forgets itself after this many seconds
 WINDOW = 14           # messages of each channel kept for context
 DM_RECENT = 2 * 3600  # he only starts a DM chat if the person DMed him in this long
 ACTIVE_FOR = 6 * 3600  # a channel counts as alive this long after a person last spoke there
@@ -204,6 +206,7 @@ class Autonomy:
         c = self.chat(turn.scope)
         c["msgs"].append((turn.author_name, turn.text, now))
         c["turn"], c["human"], c["dm"] = turn, now, turn.is_dm
+        c["botrun"] = 0
         c["next"] = now + random.uniform(self.cfg["spont_min"], max(self.cfg["spont_min"], self.cfg["spont_max"])) * 60
         if len(self.chats) > 500:  # forget old quiet channels
             for k in [k for k, v in self.chats.items() if now - v["human"] > ACTIVE_FOR]:
@@ -230,6 +233,8 @@ class Autonomy:
     async def gate(self, turn, mentioned, replied, named, now=None, rng=random.random):
         """-> a Decision to act on, or None to stay quiet. Autonomy off: exactly the old rules."""
         bot = self.bot
+        if turn.extra.get("from_bot"):
+            return await self.gate_bot(turn, mentioned, replied, named, now, rng)
         if not turn.is_dm and not (mentioned or replied or named):
             # not talking to it: a message that pings someone else is theirs, and in quiet mode only being talked to counts
             if pings_someone_else(turn.text) or is_quiet(bot, turn.scope, now):
@@ -266,6 +271,35 @@ class Autonomy:
             return Decision("reply")
         return dec if dec.action != "ignore" else None
 
+    async def gate_bot(self, turn, mentioned, replied, named, now=None, rng=random.random):
+        """a message from another bot. It's something he can see and may answer, never something he must: no forced replies
+        (two bots would answer each other forever), the decision model always has the last word, and after BOT_RUN answers in
+        a row with no person writing in between he stays out of it."""
+        bot = self.bot
+        now = now or time.time()
+        if turn.is_dm or not self.enabled() or (bot.config.get("reply_mode") or "mention") == "off":
+            return None
+        c = self.chat(turn.scope)
+        c["msgs"].append((turn.author_name, turn.text, now))  # so he knows what was said, whether he joins in or not
+        cfg = self.cfg
+        if is_quiet(bot, turn.scope, now) or not channel_ok(cfg, turn.channel_id) or in_quiet_hours(cfg, now):
+            return None
+        if now - c.get("botrun_at", 0) > BOT_RUN_RESET:
+            c["botrun"] = 0
+        if c.get("botrun", 0) >= BOT_RUN or not self.cooled_down(turn.scope, now):
+            return None
+        addressed = mentioned or replied or named
+        tier, chance = prefilter(cfg, False, addressed, self.followup(turn.scope, now))
+        if not addressed:
+            chance /= 2
+        if rng() >= chance:
+            return None
+        dec = await self.decide(turn, tier)
+        if dec.action == "ignore":
+            return None
+        c["botrun"], c["botrun_at"] = c.get("botrun", 0) + 1, now
+        return dec
+
     def transcript(self, scope, limit=10):
         return "\n".join(f"[{a}]: {t[:300]}" for a, t, _ in list(self.chat(scope)["msgs"])[-limit:])
 
@@ -285,7 +319,9 @@ class Autonomy:
                   "your name, choose ignore, even if you were just talking. "
                   "something aimed at you by name (a threat, a jab, teasing, a dare) always gets a reply, not just an emoji. "
                   'Answer with JSON only: {"action": "reply" | "react" | "both" | "ignore", "emoji": "one emoji, for react or both"}. '
-                  "react = just an emoji on the message, both = an emoji and a reply.")
+                  "react = just an emoji on the message, both = an emoji and a reply."
+                  + (" the newest message is from another bot, not a person: join in only if it's aimed at you or you've got something "
+                     "really good to add, and never keep a back-and-forth going." if turn.extra.get("from_bot") else ""))
         user = f"Recent chat:\n{self.transcript(turn.scope)}\n\nThe newest message is from {turn.author_name}. Decide."
         chain = bot.ai.get("autonomy_chain") or bot.brain.chain_for(turn.scope)
         try:

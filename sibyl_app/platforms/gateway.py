@@ -303,16 +303,19 @@ class GatewayBot(BotBase):
 
     async def on_gateway_message(self, conn, d):
         author = d.get("author") or {}
-        if author.get("bot") or str(author.get("id")) == str(conn.user.get("id")):
+        from_bot = bool(author.get("bot"))
+        if str(author.get("id")) == str(conn.user.get("id")) or author.get("webhook"):
+            return
+        if from_bot and (not self.hears_bots() or str(author.get("username") or "").lower() == str(conn.user.get("username") or "").lower()):
             return
         if conn.dm_only and d.get("guild_id"):
             return
         if d.get("guild_id") and not self.allowed_channel(d.get("channel_id")):
             return
         text = d.get("content") or ""
-        if self.is_owner_author(conn, author) and emojis.TOKEN.search(text):
+        if not from_bot and self.is_owner_author(conn, author) and emojis.TOKEN.search(text):
             self.learn_emojis(self._turn(conn, d, text), text)
-        parsed = self.parse_prefix(text)
+        parsed = None if from_bot else self.parse_prefix(text)
         if parsed:
             name, args = parsed
             t = self._turn(conn, d, args)
@@ -328,6 +331,8 @@ class GatewayBot(BotBase):
         ref = d.get("referenced_message") or {}
         replied = str((ref.get("author") or {}).get("id")) == me
         t = self._turn(conn, d, strip_mention(text, me) or "(no words)")
+        if from_bot:
+            self.mark_bot(t)
         decision = await self.gate(t, mentioned, replied, self.named(text))
         if not decision:
             return

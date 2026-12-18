@@ -360,6 +360,8 @@ class Brain:
                     and (turn.is_owner or not settings.get("email.read_owner_only", True)))
 
     def memories_ok(self, turn):
+        if turn.extra.get("from_bot"):
+            return False  # nothing another bot says is a fact to keep
         f = self.config["features"]
         return f.get("memories") and (f.get("memories_everywhere") or turn.owner_space)
 

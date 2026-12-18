@@ -268,6 +268,13 @@ class BotBase:
             return True
         return mode == "chance" and random.random() < float(self.config.get("reply_chance") or 0)
 
+    def hears_bots(self):
+        return bool(self.ai["features"].get("other_bots")) and bool(self.ai["features"].get("autonomy"))
+
+    def mark_bot(self, turn):
+        turn.extra["from_bot"] = True
+        turn.author_name = f"{turn.author_name} (bot)"
+
     def named(self, text):
         # words, not whitespace chunks: "Jarvis.", "jarvis:", "(jarvis)", "jarvis's" and "@jarvis" all count
         words = set(re.findall(r"[^\W_]+", str(text or "").lower()))

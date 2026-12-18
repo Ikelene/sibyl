@@ -174,6 +174,7 @@ AI_DEFAULTS = {
         "verbose": False,      # show its work: each tool it runs gets a line in chat, edited when it finishes
         "reports": True,       # may flag people (block dodging, prompt injection...) for the owner: Reports page
         "skip": True,          # may choose to send nothing at all when a message doesn't need an answer
+        "other_bots": False,     # sees other bots' messages and may choose to answer them (never forced; capped so two bots can't loop)
         "third_options": False,  # Jarvis's "secret third options": his replies swap hot/cold -> pord, accept/decline -> sicnorp, etc.
         "edits": False,          # may change its last message with [edit: new text], like a person fixing what they sent
         "schedule": True,        # may set itself tasks for later ([schedule: tomorrow 9am | what]) and is woken up for them

@@ -46,7 +46,10 @@ class DiscordBot(BotBase):
 
         @c.event
         async def on_message(message):
-            if message.author.bot or not self.client.user:
+            me = self.client.user
+            if not me or message.author.id == me.id or message.webhook_id:
+                return
+            if message.author.bot and (not self.hears_bots() or message.author.name.lower() == me.name.lower()):
                 return
             await self.on_message(message)
 
@@ -69,7 +72,7 @@ class DiscordBot(BotBase):
         if message.guild and not self.allowed_channel(message.channel.id):
             return
         text = message.content or ""
-        parsed = self.parse_prefix(text)
+        parsed = None if message.author.bot else self.parse_prefix(text)
         if parsed:
             name, args = parsed
             turn = self._turn(message, args)
@@ -83,6 +86,8 @@ class DiscordBot(BotBase):
         replied = bool(message.reference and isinstance(message.reference.resolved, discord.Message)
                        and message.reference.resolved.author.id == me.id)
         turn = self._turn(message, strip_mention(text, me.id) or "(no words)")
+        if message.author.bot:
+            self.mark_bot(turn)
         decision = await self.gate(turn, mentioned, replied, self.named(text))
         if not decision:
             return
