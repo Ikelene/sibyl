@@ -167,9 +167,33 @@ def parse_decision(text):
     return Decision(action, emoji if action in ("react", "both") else "")
 
 
+def first_emoji(text):
+    """the first emoji (with its skin tone / variation / joiner / keycap parts) of a string, or ''"""
+    out, i, t = "", 0, str(text or "").strip()
+    def mod(c):
+        o = ord(c)
+        return o in (0xFE0F, 0x20E3) or 0x1F3FB <= o <= 0x1F3FF or 0xE0020 <= o <= 0xE007F
+    while i < len(t) and not out:
+        c = t[i]
+        if ord(c) < 0x80 and not c.isdigit() and c not in "#*":
+            i += 1
+            continue
+        out, i = c, i + 1
+        if 0x1F1E6 <= ord(c) <= 0x1F1FF and i < len(t) and 0x1F1E6 <= ord(t[i]) <= 0x1F1FF:  # a flag: two regional letters
+            out, i = out + t[i], i + 1
+        while i < len(t) and (mod(t[i]) or t[i] == "\u200d"):
+            out += t[i]
+            if t[i] == "\u200d" and i + 1 < len(t):
+                out, i = out + t[i + 1], i + 1
+            i += 1
+    return out
+
+
 def clean_emoji(value):
     """a unicode emoji, or a custom one as :name: / <:name:id> / name:id. Anything else -> ''"""
     v = str(value or "").strip()
+    if v and len(v) <= 64 and any(c.isspace() for c in v) or (v and not re.fullmatch(r"[\w:<>]+", v) and len(first_emoji(v)) < len(v)):
+        v = first_emoji(v)  # the model gave several ("🤣😂", "😂 lol"): a reaction is one emoji, so keep the first
     if not v or len(v) > 64 or any(c.isspace() for c in v):
         return ""
     if re.fullmatch(r":[A-Za-z0-9_]{2,32}:|<a?:[A-Za-z0-9_]{2,32}:\d{1,20}>|[A-Za-z0-9_]{2,32}:\d{1,20}", v):
@@ -298,6 +322,8 @@ class Autonomy:
         if dec.action == "ignore":
             return None
         c["botrun"], c["botrun_at"] = c.get("botrun", 0) + 1, now
+        if addressed and dec.action == "react":
+            dec = Decision("both", dec.emoji)  # a bot talking to or about him gets words back, not only an emoji
         return dec
 
     def transcript(self, scope, limit=10):
