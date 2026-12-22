@@ -77,6 +77,18 @@ class TagTests(unittest.TestCase):
         self.assertFalse(mail.allowed(s, "stranger@evil.com"))
         self.assertTrue(mail.allowed({"email.allowed": ""}, "anyone@any.com"))
 
+    def test_gif_saved_only(self):
+        lib = gifs.Library()
+        lib.saved = [("cat dance", "https://x/cat.gif"), ("boy kisser", "https://x/bk.gif")]
+        async def search(q):
+            return ["https://x/searched.gif"]
+        lib.search = search
+        for q in ("hologram", "surprise", "boy kisser"):
+            self.assertEqual(asyncio.run(lib.find(q, saved_only=True, never="boykisser")), "https://x/cat.gif")
+        lib.recent.clear()
+        self.assertEqual(asyncio.run(lib.find("hologram")), "https://x/searched.gif")
+        self.assertEqual(asyncio.run(lib.names("boykisser")), ["cat dance"])
+
     def test_gif_asked(self):
         self.assertTrue(gifs.asked("send me a gif of a cat"))
         self.assertFalse(gifs.asked("don't send a gif"))

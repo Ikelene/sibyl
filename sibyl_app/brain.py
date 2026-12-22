@@ -455,7 +455,7 @@ class Brain:
         if f.get("computer"):
             parts.append(computer_prompt(self.store.settings(), f))
         if f.get("gifs") and self.gifs.available():
-            parts.append(gifs.prompt(await self.gifs.names(), gif_planned))
+            parts.append(gifs.prompt(await self.gifs.names(f.get("gif_never")), gif_planned, self.saved_gifs_only(f)))
         if f.get("ui") and self.ui:
             parts.append(ui.prompt())
         if not turn.is_dm:
@@ -766,6 +766,10 @@ class Brain:
         activity.end(aid)
         return out
 
+    def saved_gifs_only(self, f):
+        """on Ember, only the GIFs in the owner's picker: no search"""
+        return self.bot.row["platform"] == "ember" and bool(f.get("gif_ember_saved_only"))
+
     async def _respond(self, turn, steps=None):
         """the answer to one message. With `steps` (show its work), text and tool status lines go out while it works,
         and the Reply only carries what's left to send: the UI and the GIF."""
@@ -831,6 +835,8 @@ class Brain:
             text = third.ensure(third.swap(text))
         found = tools.find(raw)
         ui_tag = next((v for n, v, _, _ in found if n == "ui"), None) if f.get("ui") and self.ui else None
+        if self.saved_gifs_only(f):  # (nor a GIF link typed into the words)
+            text = gifs.LINK.sub("", text).strip()
         await steps.say(text)  # show its work: its words first, then the tools it runs under them
         notes = await self.run_actions(turn, raw, reply, steps)
         # it has to say where it hosted something: an address it left out of its answer is added
@@ -845,8 +851,11 @@ class Brain:
             reply.edit = next((v for n, v, _, _ in found if n == "edit" and v.strip()), "")[:2000]
         # gif + ui tags
         gif_tag = next((v for n, v, _, _ in found if n == "gif"), None)
-        if f.get("gifs") and self.gifs.available() and (gif_tag is not None or (wants_gif and gifs.asked(turn.text))):
-            reply.gif = await self.gifs.find(gif_tag or turn.text) or ""
+        how = {"saved_only": self.saved_gifs_only(f), "never": f.get("gif_never")}
+        # a tag it wrote unprompted only counts when the roll came up (or there's nothing else to say): the chance means what it says
+        if f.get("gifs") and self.gifs.available() and ((gif_tag is not None and (wants_gif or not text.strip())) or
+                                                       (wants_gif and gifs.asked(turn.text))):
+            reply.gif = await self.gifs.find(gif_tag or turn.text, **how) or ""
         if ui_tag:
             line = await steps.start(f"building: {_short(ui_tag)}", kind="ui")
             reply.ui = await self.ui.build(ui_tag, turn.text)
@@ -861,7 +870,7 @@ class Brain:
         if (not skip and not reply.gif and wants_gif and gif_tag is None and f.get("gifs") and self.gifs.available()
                 and not gifs.asked(turn.text) and text.strip()):
             # the roll came up but the model forgot the [gif: ...] tag (small models often do): pick one from what it said
-            reply.gif = await self.gifs.find(" ".join(text.split()[:8])) or ""
+            reply.gif = await self.gifs.find(" ".join(text.split()[:8]), **how) or ""
         if verbose:
             await steps.say("\n".join(notes))
             reply.messages = []  # all said already; the UI and GIF still go out from deliver

@@ -162,6 +162,8 @@ AI_DEFAULTS = {
         "memories_everywhere": False,  # off: memories are only read in the owner's servers and DMs
         "gifs": False,
         "gif_chance": 0.15,
+        "gif_ember_saved_only": False,  # Ember: only GIFs from the owner's picker (Saved Media), never a search
+        "gif_never": "",  # words: a GIF with one in its name or link is never sent
         "ui": False,
         "web": False,
         "email": False,

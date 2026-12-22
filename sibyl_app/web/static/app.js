@@ -469,7 +469,9 @@ async function pageFeatures() {
       ${toggle("Everywhere", "features.memories_everywhere", f.memories_everywhere, "Off: memories are only used in your DMs and servers you own, so strangers can't fish for them.")}`)}
     ${card("image", "GIFs", `
       ${toggle("On", "features.gifs", f.gifs, "Sends reaction GIFs, like the Ember GIF picker: your saved GIFs first, then search. Set the sources in Settings.")}
-      ${field("Chance", "features.gif_chance", f.gif_chance, { type: "number", step: "0.01", min: 0, max: 1, hint: "How often it adds one on its own. Asked for = always." })}`)}
+      ${field("Chance", "features.gif_chance", f.gif_chance, { type: "number", step: "0.01", min: 0, max: 1, hint: "How often it adds one on its own. Asked for = always." })}
+      ${toggle("Ember: only my saved GIFs", "features.gif_ember_saved_only", f.gif_ember_saved_only, "On Ember it only sends GIFs from your picker, never a search. Other platforms can still search.")}
+      ${field("Never send", "features.gif_never", f.gif_never, { hint: "Words, separated by commas. A GIF with one in its name or link is never sent." })}`)}
     ${card("sparkles", "Dynamic UI (Ember)", `
       ${toggle("On", "features.ui", f.ui, "Polls, forms, buttons and cards under its messages. Only on Ember.")}
       ${model("ui", "Writes the polls, forms and buttons. A bigger model than the chat one works best.")}`)}

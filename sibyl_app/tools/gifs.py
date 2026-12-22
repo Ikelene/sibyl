@@ -30,6 +30,16 @@ def clean_name(name):
     return re.sub(r"\s+", " ", re.sub(r"[_\-]+", " ", name)).strip()[:60]
 
 
+LINK = re.compile(r"https?://(?:[\w-]+\.)*(?:tenor\.com|klipy\.com|giphy\.com)/\S*|https?://\S+\.gif(?:\?\S*)?", re.I)
+
+
+def blocked(words_list, *texts):
+    """one of the never-send words (comma or line separated) is in a GIF's name or link"""
+    flat = lambda t: re.sub(r"[\W_]+|%20", "", str(t).lower())
+    hay = flat(" ".join(map(str, texts)))
+    return any(flat(w) and flat(w) in hay for w in re.split(r"[,\n]", words_list or ""))
+
+
 def asked(text):
     """the message asks for a gif -> True"""
     m = _ASK.search(str(text or ""))
@@ -86,15 +96,15 @@ class Library:
                 self.at = time.time() - self.REFRESH + 60
         return self.saved
 
-    async def names(self):
-        return list(dict.fromkeys(n for n, u in await self.load() if n and u not in self.recent))
+    async def names(self, never=""):
+        return list(dict.fromkeys(n for n, u in await self.load() if n and u not in self.recent and not blocked(never, n, u)))
 
-    def _best_saved(self, query):
+    def _best_saved(self, query, saved):
         want = words(query)
         if not want:
             return None
         best, top = [], 0.0
-        for name, url in self.saved:
+        for name, url in saved:
             have = words(name)
             hit = len(want & have)
             if not hit or hit / len(want) < 0.6:
@@ -140,18 +150,20 @@ class Library:
                 log.warning("klipy search failed: %s", e)
         return []
 
-    async def find(self, query):
+    async def find(self, query, saved_only=False, never=""):
         """what the model wrote in the tag -> a link, or None"""
         query = re.sub(r"\s+", " ", str(query or "")).strip(" .,'\"")[:80]
-        await self.load()
+        saved = [(n, u) for n, u in await self.load() if not blocked(never, n, u)]
         pick = None
+        if blocked(never, query):  # (a search would find them under other names)
+            query = ""
         if query.lower() not in (ANY, "random", "any", ""):
-            pick = self._best_saved(query)
-            if not pick:
-                found = [u for u in await self.search(query) if u not in self.recent]
+            pick = self._best_saved(query, saved)
+            if not pick and not saved_only:
+                found = [u for u in await self.search(query) if u not in self.recent and not blocked(never, u)]
                 pick = random.choice(found[:6]) if found else None
-        if not pick and self.saved:
-            pick = random.choice([u for _, u in self.saved if u not in self.recent] or [u for _, u in self.saved])
+        if not pick and saved:
+            pick = random.choice([u for _, u in saved if u not in self.recent] or [u for _, u in saved])
         if pick:
             self.recent.append(pick)
         return pick
@@ -160,13 +172,14 @@ class Library:
         return bool(self.ember_token or self.klipy_key or self.user_token)
 
 
-def prompt(names, planned):
+def prompt(names, planned, saved_only=False):
     """the [GIFS] part of the system prompt"""
     lines = ["\n[GIFS]: you can send a reaction gif: write [gif: name] on its own line. at most one per reply, never a link."]
     if names:
         sample = names[:]
         random.shuffle(sample)
         lines.append("pick a name from this list when one fits: " + "; ".join(sample[:60]) + ".")
-    lines.append("or describe one to search for, like [gif: happy dance]. [gif: surprise] sends a random one.")
-    lines.append("this reply: send a gif with it." if planned else "only send one when it really fits or when they ask for one.")
+    lines.append("[gif: surprise] sends a random one." if saved_only else
+                 "or describe one to search for, like [gif: happy dance]. [gif: surprise] sends a random one.")
+    lines.append("this reply: send a gif with it." if planned else "no gif in this reply unless they ask for one.")
     return " ".join(lines) + "\n"
