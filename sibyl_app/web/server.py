@@ -342,7 +342,8 @@ class App:
             body = await request.json()
             if not str(body.get("name") or "").strip():
                 raise ValueError("give the AI a name")
-            self.store.save_ai(body, key)
+            # over what's saved now: a page opened before an update doesn't know the new settings and mustn't reset them
+            self.store.save_ai(merged(self.store.ai(key), body), key)
             log.info("AI settings saved for %s (its bots use them from their next message)", key or "the main AI")
             return web.json_response({"ok": True})
         return web.json_response(self.store.ai(key))

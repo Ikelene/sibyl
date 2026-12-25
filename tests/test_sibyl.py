@@ -251,6 +251,20 @@ class BrainTests(unittest.TestCase):
         hist = s.history(bot.row["id"], "discord:1:2", 10)
         self.assertEqual([h["role"] for h in hist], ["user", "assistant"])
 
+    def test_an_empty_answer_is_never_a_dot_message(self):
+        s = temp_store()
+        r = StubRouter(["...", "\u2026", "", "hey"])
+        bot = FakeBot(s, r)
+        turn = Turn(bot=bot, scope="discord:1:2", text="", author_id="", author_name="(free will)", guild_id="1", extra={"wake": "free_will"})
+        asyncio.run(bot.answer_turn(turn, wake=True))
+        self.assertEqual(bot.sent, [])
+        self.assertEqual(s.history(bot.row["id"], "discord:1:2", 10), [])
+        turn = Turn(bot=bot, scope="discord:1:2", text="you there?", author_id="7", author_name="sam", guild_id="1")
+        asyncio.run(bot.answer_turn(turn))  # asked: tries once more, then stays quiet
+        self.assertEqual(bot.sent, [])
+        asyncio.run(bot.answer_turn(Turn(bot=bot, scope="discord:1:2", text="hi?", author_id="7", author_name="sam", guild_id="1")))
+        self.assertEqual(bot.sent, ["hey"])
+
     def test_show_its_work_sends_status_lines_and_edits_them(self):
         from unittest import mock
         s = temp_store()

@@ -831,6 +831,14 @@ class Brain:
             messages = messages + [{"role": "assistant", "content": raw},
                                    {"role": "user", "content": seen + "\n\n" + tail}]
         text = style.unleak(tools.strip(raw), self.config.get("persona"))  # (never recites its own prompt)
+        if not _says(text):  # nothing but dots
+            text = ""
+            # someone's talking to it and the model came back empty (not a [skip] or a tag): one more try
+            if not turn.extra.get("wake") and not tools.find(raw) and not tools.skipped(raw):
+                raw, reply.meta = await self.router.ask(chain, system, messages, bot_id=self.bot.row["id"], is_owner=turn.is_owner)
+                raw = privacy.clean(raw, hide)
+                text = style.unleak(tools.strip(raw), self.config.get("persona"))
+                text = text if _says(text) else ""
         if third:  # swap the normal words for the third option, and force it when they offered him the usual two
             text = third.ensure(third.swap(text))
         found = tools.find(raw)
@@ -880,7 +888,8 @@ class Brain:
                 reply.messages = [m for m in (style.no_emojis(m) for m in reply.messages) if m]
         if not skip and not reply.messages and not reply.gif and not reply.ui and not steps.spoken and not reply.reactions \
                 and not reply.files and not reply.edit:
-            reply.messages = ["..."]
+            skip = reply.skipped = True  # nothing to say: send nothing, never a placeholder
+            reply.notes.append("had nothing to say")
         plugins.call(self.bot.plugins, "after", turn, reply)
 
         # history keeps what was said, with the gif / ui as tags so the model knows it sent them
@@ -898,8 +907,14 @@ class Brain:
             said += f"\n[gif: {gif_tag or 'reaction'}]"
         if reply.ui:
             said += f"\n[ui: {reply.ui['about']}]"
-        self.store.add_history(self.bot.row["id"], turn.scope, "assistant", said.strip(), self.config.get("name") or self.bot.row["name"])
+        if said.strip():
+            self.store.add_history(self.bot.row["id"], turn.scope, "assistant", said.strip(), self.config.get("name") or self.bot.row["name"])
         return reply
+
+
+def _says(text):
+    """more than dots and spaces"""
+    return bool(re.sub(r"[.\u2026\s]", "", str(text or "")))
 
 
 def quiet_seconds(value, tz="America/Edmonton"):
